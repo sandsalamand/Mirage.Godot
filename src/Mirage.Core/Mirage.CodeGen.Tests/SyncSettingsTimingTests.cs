@@ -88,6 +88,59 @@ namespace Mirage.CodeGen.Tests
             Assert.Equal(600, syncs);
         }
 
+        /// <summary>Syncs of an always-dirty Fixed node over <paramref name="ticks"/> ticks from <paramref name="firstTick"/>, starting from <paramref name="next"/>.</summary>
+        private static (int syncs, HashSet<int> gaps) SimulateFixedFrom(float next, float interval, int firstTick, int ticks)
+        {
+            var settings = new SyncSettings(SyncFrom.Server, SyncTo.ObserversOnly, SyncTiming.Fixed, interval);
+            var syncs = 0;
+            var last = -1;
+            var gaps = new HashSet<int>();
+            for (var tick = firstTick; tick < firstTick + ticks; tick++)
+            {
+                var now = (float)(tick * Tick);
+                if (!SyncSettings.IsTimeToSync(now, next, interval))
+                    continue;
+                settings.UpdateTime(ref next, now);
+                syncs++;
+                if (last >= 0)
+                    gaps.Add(tick - last);
+                last = tick;
+            }
+            return (syncs, gaps);
+        }
+
+        /// <summary>
+        /// Fixed timing with a next sync time left from an earlier clock (a 20-minute session; the new clock starts at 0):
+        /// the stale rule makes it due, and each sync added one interval, which kept it more than two intervals ahead, so
+        /// the node synced on every tick (600 syncs in 10 s instead of 100) until the new clock caught up.
+        /// </summary>
+        [Fact]
+        public void Fixed_NextSyncTimeFromAnEarlierClock_KeepsCadence()
+        {
+            var (syncs, gaps) = SimulateFixedFrom(next: 1200.1f, interval: 0.1f, firstTick: 1, ticks: 600);
+            Assert.Equal(new HashSet<int> { 6 }, gaps);
+            Assert.InRange(syncs, 100, 101);
+        }
+
+        /// <summary>
+        /// Fixed timing after UpdateTime ran on every tick without a sync (as the no-observers path did for an object that
+        /// changed every tick, e.g. on a dedicated server before the first client joined): the next sync time ran 0.083 s
+        /// ahead per tick, and once observed the node synced on every tick until the clock caught up.
+        /// </summary>
+        [Fact]
+        public void Fixed_AfterUpdatesWithoutSyncs_KeepsCadence()
+        {
+            var settings = new SyncSettings(SyncFrom.Server, SyncTo.ObserversOnly, SyncTiming.Fixed, 0.1f);
+            var next = 0f;
+            for (var tick = 1; tick <= 600; tick++)
+                settings.UpdateTime(ref next, (float)(tick * Tick));
+            Assert.True(next <= (float)(600 * Tick) + 0.1f + SyncSettings.TIME_EPSILON, $"next sync time {next} is at most one interval ahead of {600 * Tick}");
+
+            var (syncs, gaps) = SimulateFixedFrom(next, interval: 0.1f, firstTick: 601, ticks: 600);
+            Assert.Equal(new HashSet<int> { 6 }, gaps);
+            Assert.InRange(syncs, 100, 101);
+        }
+
         /// <summary>
         /// A next sync time from an earlier clock (a session that ran for 20 minutes) must not hold back changes on a new
         /// clock that starts at 0 again.

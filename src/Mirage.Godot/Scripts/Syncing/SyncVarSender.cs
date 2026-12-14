@@ -93,9 +93,11 @@ namespace Mirage
 
             if (logger.LogEnabled()) logger.Log($"No observers, Clearing dirty bits [netId={identity.NetId} name={identity.Name}]");
 
-            // clear all component's dirty bits.
-            // it would be spawned on new observers anyway.
-            identity.ClearShouldSync();
+            // Clear every node's dirty bits: a new observer gets the whole state in its spawn message anyway. The next sync
+            // time stays as it is, since nothing was sent. Moving it here as if the node had synced pushed a Fixed node's
+            // next sync time one interval further on every tick it changed, a minute ahead after 10 s unobserved.
+            foreach (var node in identity.NetworkBehaviours)
+                node.NetworkState?.SyncVars?.ClearDirtyBits();
             return false;
         }
 

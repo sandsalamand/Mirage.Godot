@@ -54,7 +54,8 @@ namespace Mirage
         /// Also true if <paramref name="nextSyncTime"/> is more than two intervals ahead of <paramref name="now"/>.
         /// <see cref="UpdateTime(float, SyncTiming, ref float, float)"/> never sets it more than one interval ahead, so
         /// that can only come from an earlier clock (each session's clock starts at 0 again), and it would hold back
-        /// every change until the new clock caught up.
+        /// every change until the new clock caught up. The sync that follows brings it back to at most one interval
+        /// ahead.
         /// </para>
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -79,6 +80,11 @@ namespace Mirage
                     // after an idle period nextSyncTime is far in the past: without this the node synced on every update
                     // until it caught up (a burst of one sync per frame)
                     if (nextSyncTime + interval < now)
+                        nextSyncTime = now + interval;
+                    // and never more than one interval ahead: one that is (from an earlier clock, or from updates without a
+                    // sync) is due by IsTimeToSync's stale rule, and adding one interval per sync kept it ahead, so the
+                    // node synced on every update until the clock caught up
+                    else if (nextSyncTime > now + interval)
                         nextSyncTime = now + interval;
                     break;
                 default:

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Godot;
+using Mirage.Serialization;
 using Xunit;
 
 namespace Mirage.CodeGen.Tests
@@ -73,6 +74,48 @@ namespace Mirage.CodeGen.Tests
             Assert.Null(identity.World);
             Assert.Null(identity.SyncVarSender);
             Assert.Equal(0u, identity.NetId);
+        }
+
+        /// <summary>
+        /// A Fixed-timed object that changes on every tick with no observers (a dedicated server before the first client
+        /// joins): SyncVarSender drops the changes, since a new observer gets the whole state in its spawn message. It also
+        /// moved the next sync time one interval per tick, as if it had synced, which left it a minute ahead after 10 s,
+        /// and the node then synced on every tick once observed. Nothing was sent, so the next sync time stays put, and
+        /// once observed the node syncs at once and then every interval.
+        /// </summary>
+        [Fact]
+        public void SyncVarSender_NoObservers_DropsChangesWithoutMovingTheSyncTime()
+        {
+            var identity = NewSpawnedIdentity(out _);
+            var node = new SyncVarStateNode(new SyncSettings(SyncFrom.Server, SyncTo.ObserversOnly, SyncTiming.Fixed, 0.1f));
+            var syncVars = new NetworkNodeSyncVars(node, identity);
+            Set(identity, "_networkBehavioursCache", new INetworkNode[] { node });
+            Set(identity, "_networkBehavioursWithSyncVarCache", new[] { syncVars });
+            var updateIdentity = typeof(SyncVarSender).GetMethod("UpdateIdentity", BindingFlags.NonPublic | BindingFlags.Static);
+            var time = identity.World.Time;
+            var setTime = typeof(NetworkTime).GetMethod("UpdateFrameTime", All, new[] { typeof(double) });
+
+            for (var tick = 1; tick <= 600; tick++)
+            {
+                setTime.Invoke(time, new object[] { tick / 60.0 });
+                syncVars.SetDirtyBit(1);
+                Assert.False((bool)updateIdentity.Invoke(null, new object[] { identity }), "an object without observers isn't kept dirty");
+                Assert.False(syncVars.AnyDirtyBits(), "the change is dropped");
+            }
+            Assert.Equal(0f, (float)Get(syncVars, "_nextSyncTime"));
+
+            // observed from now on: syncs as NetworkIdentity.ClearShouldSyncDirtyOnly does after each send
+            var syncs = new List<int>();
+            for (var tick = 601; tick <= 1200; tick++)
+            {
+                var now = (float)(tick / 60.0);
+                if (!syncVars.TimeToSync(now))
+                    continue;
+                syncVars.ClearShouldSync(now);
+                syncs.Add(tick);
+            }
+            Assert.Equal(601, syncs[0]);
+            Assert.InRange(syncs.Count, 100, 101);
         }
 
         // ---- objects without the engine ----------------------------------------------------------------------------
@@ -175,6 +218,18 @@ namespace Mirage.CodeGen.Tests
             public readonly NetworkNodeState State = new NetworkNodeState();
             public StringName Name => null;
             NetworkNodeState INetworkNode.NetworkState => State;
+        }
+
+        /// <summary>A live network node with sync state and its own sync settings, as a woven node with a SyncVar has.</summary>
+        private sealed class SyncVarStateNode : INetworkNodeWithSyncVar, INetworkNodeWithSettings
+        {
+            public readonly NetworkNodeState State = new NetworkNodeState();
+            public SyncVarStateNode(SyncSettings settings) => SyncSettings = settings;
+            public StringName Name => null;
+            public SyncSettings SyncSettings { get; }
+            NetworkNodeState INetworkNode.NetworkState => State;
+            public bool SerializeSyncVars(NetworkWriter writer, bool initial) => false;
+            public void DeserializeSyncVars(NetworkReader reader, bool initial) { }
         }
 
         /// <summary>A live network node that isn't woven: the default NetworkState.</summary>
