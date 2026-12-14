@@ -121,7 +121,7 @@ namespace Mirage
                 _offset = new ExponentialMovingAverage(PingWindowSize);
                 _offset.Add(newOffset);
             }
-            else if (newOffset >= _offsetMin || newOffset <= _offsetMax)
+            else if (newOffset >= _offsetMin && newOffset <= _offsetMax)
             {
                 // new offset looks reasonable,  add to the average
                 _offset.Add(newOffset);
