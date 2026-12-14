@@ -1016,7 +1016,18 @@ namespace Mirage
 
                 // check if we should be writing this components
                 if (!comp.SyncSettings.ShouldSyncFrom(this, false))
+                {
+                    // A new observer needs the whole state, also of what the owner syncs: the server has the last values
+                    // the owner sent, and relays only changes made after the observer was added. Observers only: the
+                    // owner is the authority, and a spawn message sent to it again (AssignClientAuthority, a respawn) must
+                    // not overwrite values it has set and not yet sent.
+                    if (initialState && IsServer && IsOwnerStateForObservers(comp.SyncSettings))
+                    {
+                        OnSerialize(i, comp, observersWriter, initialState);
+                        observersWritten++;
+                    }
                     continue;
+                }
 
                 if (logger.LogEnabled()) logger.Log($"OnSerializeAllSafely: '{Name}', component '{comp.GetType()}', initial state: '{initialState}'");
 
@@ -1058,6 +1069,15 @@ namespace Mirage
             }
 
             return (ownerWritten > 0, observersWritten > 0);
+        }
+
+        /// <summary>
+        /// State the owner syncs to the server and the observers (From Owner, To Observers). The server can't sync it from
+        /// its own copy, which it has no authority over, but that copy holds the last values the owner sent.
+        /// </summary>
+        private static bool IsOwnerStateForObservers(SyncSettings settings)
+        {
+            return (settings.From & SyncFrom.Owner) != 0 && (settings.To & SyncTo.ObserversOnly) != 0;
         }
 
         // Determines if there are changes in any component that have not
