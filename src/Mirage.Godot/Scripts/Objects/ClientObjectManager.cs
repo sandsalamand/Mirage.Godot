@@ -47,6 +47,15 @@ namespace Mirage
         /// </summary>
         private readonly Dictionary<uint, List<SpawnMessage>> _waitingForParent = new Dictionary<uint, List<SpawnMessage>>();
 
+        /// <summary>NetIds whose async spawn handler is still running.</summary>
+        private readonly HashSet<uint> _asyncInFlight = new HashSet<uint>();
+
+        /// <summary>NetIds the server destroyed while their async spawn handler was still running.</summary>
+        private readonly HashSet<uint> _destroyedWhileAsync = new HashSet<uint>();
+
+        /// <summary>Counts disconnects, so an async spawn handler can tell that the session it started in has ended.</summary>
+        private int _session;
+
         /// <summary>
         /// List of prefabs that will be registered with the spawning system.
         /// <para>For each of these prefabs, ClientManager.RegisterPrefab() will be automatically invoke.</para>
@@ -103,7 +112,11 @@ namespace Mirage
         private void OnClientDisconnected(ClientStoppedReason reason)
         {
             _rpcHandler?.CancelAll($"the client disconnected ({reason})");
+            _session++;
             _waitingForParent.Clear();
+            // a handler still running sees _client == null when it finishes, and frees what it made
+            _asyncInFlight.Clear();
+            _destroyedWhileAsync.Clear();
             ClearSpawners();
             DestroyAllClientObjects();
 
@@ -486,8 +499,24 @@ namespace Mirage
             CheckForLocalPlayer(identity);
         }
 
+        /// <summary>
+        /// True once the client has stopped. Messages already received can still be handled after a disconnect, for
+        /// example the rest of a batch after a handler disconnected the client (an exception with DisconnectOnException, or
+        /// a handler that disconnects on purpose). OnClientDisconnected has cleaned up by then.
+        /// </summary>
+        private bool IsStopped(string what)
+        {
+            if (_client != null)
+                return false;
+            if (logger.LogEnabled()) logger.Log($"Ignoring {what}: the client has stopped");
+            return true;
+        }
+
         internal void OnSpawn(SpawnMessage msg)
         {
+            if (IsStopped($"spawn of netId {msg.NetId}"))
+                return;
+
             if (msg.PrefabHash == default && msg.SceneHash == default)
                 throw new SpawnObjectException($"Empty prefabHash and sceneId for netId: {msg.NetId}");
 
@@ -508,13 +537,18 @@ namespace Mirage
                     // network parent not spawned here yet: only possible while an async handler is still creating it
                     if (msg.SpawnValues.ParentNetId is uint parentNetId && !_client.World.TryGetIdentity(parentNetId, out _))
                     {
-                        WaitForParent(parentNetId, msg);
-                        return;
+                        if (_asyncInFlight.Contains(parentNetId) || IsWaiting(parentNetId))
+                        {
+                            WaitForParent(parentNetId, msg);
+                            return;
+                        }
+                        logger.LogWarning($"Spawn netId:{msg.NetId}: its network parent netId:{parentNetId} is not spawned on this client. Spawning it under the spawn parent instead.");
                     }
 
                     var handler = GetSpawnHandler(msg.PrefabHash);
                     if (handler.IsAsyncSpawn())
                     {
+                        _asyncInFlight.Add(msg.NetId);
                         OnSpawnAsync(handler.HandlerAsync, msg).Forget();
                         return;
                     }
@@ -580,6 +614,16 @@ namespace Mirage
                     logger.LogException(e);
                 }
             }
+        }
+
+        private bool IsWaiting(uint netId)
+        {
+            foreach (var list in _waitingForParent.Values)
+            {
+                if (list.Exists(m => m.NetId == netId))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>Drops a spawn that was still waiting for its parent. True if there was one.</summary>
@@ -712,6 +756,8 @@ namespace Mirage
 
         private async Task OnSpawnAsync(SpawnHandlerAsyncDelegate spawnHandler, SpawnMessage msg)
         {
+            // the client can disconnect (and even connect again) while the handler runs
+            var session = _session;
             try
             {
                 // copy payload into new buffer, because it will be release and re-used when this function awaits
@@ -725,6 +771,20 @@ namespace Mirage
                         msg.Payload = reader.Read<ArraySegment<byte>>();
 
                         var identity = await spawnHandler.Invoke(msg);
+
+                        var stillConnected = session == _session && _client != null && _client.Active;
+                        var destroyed = stillConnected && _destroyedWhileAsync.Remove(msg.NetId);
+                        if (stillConnected)
+                            _asyncInFlight.Remove(msg.NetId);
+
+                        if (!stillConnected || destroyed)
+                        {
+                            if (logger.LogEnabled()) logger.Log($"Async spawn of netId {msg.NetId} finished after {(destroyed ? "the server destroyed it" : "the client stopped")}: freeing it");
+                            if (identity != null && IsInstanceValid(identity) && IsInstanceValid(identity.Root))
+                                identity.Root.QueueFree();
+                            return;
+                        }
+
                         AfterSpawn(msg, false, identity);
                     }
                 }
@@ -733,7 +793,16 @@ namespace Mirage
             // this async is called from message handler, so we want to catch and maybe disconnect
             catch (Exception e)
             {
-                _client.MessageHandler.LogAndCheckDisconnect(_client.Player, e);
+                if (session == _session && _client != null)
+                {
+                    _asyncInFlight.Remove(msg.NetId);
+                    _destroyedWhileAsync.Remove(msg.NetId);
+                    _client.MessageHandler.LogAndCheckDisconnect(_client.Player, e);
+                }
+                else
+                {
+                    logger.LogException(e);
+                }
             }
         }
 
@@ -835,6 +904,8 @@ namespace Mirage
 
         internal void OnRemoveAuthority(RemoveAuthorityMessage msg)
         {
+            if (IsStopped($"RemoveAuthorityMessage for netId {msg.NetId}"))
+                return;
             if (logger.LogEnabled()) logger.Log($"Client remove auth handler");
 
             // was the object already spawned?
@@ -853,6 +924,8 @@ namespace Mirage
 
         internal void OnRemoveCharacter(RemoveCharacterMessage msg)
         {
+            if (IsStopped("RemoveCharacterMessage"))
+                return;
             if (logger.LogEnabled()) logger.Log($"Client remove character handler");
 
             var player = _client.Player;
@@ -882,6 +955,8 @@ namespace Mirage
 
         private void DestroyObject(uint netId)
         {
+            if (IsStopped($"destroy of netId {netId}"))
+                return;
             if (logger.LogEnabled()) logger.Log("ClientScene.OnObjDestroy netId:" + netId);
 
             if (_client.World.TryGetIdentity(netId, out var localObject))
@@ -902,6 +977,12 @@ namespace Mirage
             {
                 if (logger.LogEnabled()) logger.Log($"netId {netId} was destroyed while it was still waiting for its network parent");
             }
+            else if (_asyncInFlight.Contains(netId))
+            {
+                // its handler frees what it made when it finishes
+                if (logger.LogEnabled()) logger.Log($"netId {netId} was destroyed while its async spawn handler was running");
+                _destroyedWhileAsync.Add(netId);
+            }
             else
             {
                 logger.LogWarning("Did not find target for destroy message for " + netId);
@@ -910,6 +991,8 @@ namespace Mirage
 
         internal void OnHostClientSpawn(SpawnMessage msg)
         {
+            if (IsStopped($"spawn of netId {msg.NetId}"))
+                return;
             if (_client.World.TryGetIdentity(msg.NetId, out var localObject))
             {
                 if (msg.IsMainCharacter)
