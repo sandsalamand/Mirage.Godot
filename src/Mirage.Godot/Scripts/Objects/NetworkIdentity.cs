@@ -404,17 +404,30 @@ namespace Mirage
         }
 
         /// <summary>
-        /// A network node in the frozen list was freed while the object is spawned. Nothing can recover the index layout on
-        /// both peers, so fail with a clear message instead of an ObjectDisposedException deep inside.
+        /// True if <paramref name="comp"/>'s node was freed while the object is spawned. That is a mistake (the node list is
+        /// fixed while spawned, so the node keeps its index on both peers), but it must cost only that node: the caller
+        /// skips it. Throwing here threw every frame from the send loop, or failed the message (and disconnected the
+        /// sender) on the receiving side. Reported once per node, without touching the freed node's native side.
         /// </summary>
-        private void ThrowIfBehaviourFreed(NetworkNodeSyncVars comp)
+        private bool IsBehaviourFreed(NetworkNodeSyncVars comp)
         {
-            if (comp.Node is GodotObject obj && !IsInstanceValid(obj))
+            if (comp.Node is not GodotObject obj || IsInstanceValid(obj))
+                return false;
+
+            if (!comp._freedReported)
             {
-                throw new InvalidOperationException($"A network node of {this} was freed while the object is spawned. " +
-                    "The network node list is fixed while spawned; remove network nodes only after unspawning, " +
-                    "or give the removable part its own NetworkIdentity.");
+                comp._freedReported = true;
+                logger.LogError(FreedNodeMessage(comp.Node, "its SyncVars and SyncObjects are no longer sent or received"));
             }
+            return true;
+        }
+
+        /// <summary>The error for a network node freed while its object is spawned. Reads only managed state.</summary>
+        internal string FreedNodeMessage(INetworkNode node, string consequence)
+        {
+            return $"A network node of {this} ({node.GetType().Name}, ComponentIndex {node.NetworkState?.ComponentIndex ?? IndexOf(node)}) " +
+                $"was freed while the object is spawned; {consequence}. The network node list is fixed while spawned: remove " +
+                "network nodes only after unspawning, or give the removable part its own NetworkIdentity.";
         }
 
         private INetworkVisibility _visibility;
@@ -715,7 +728,12 @@ namespace Mirage
             for (var i = 0; i < components.Length; ++i)
             {
                 var comp = components[i];
-                ThrowIfBehaviourFreed(comp);
+                if (IsBehaviourFreed(comp))
+                {
+                    // its changes can't be sent any more; drop them, or the object would stay dirty for good
+                    comp.ClearDirtyBits();
+                    continue;
+                }
 
                 // always sync for initial
                 // so check ShouldSync if initial is false
@@ -801,7 +819,10 @@ namespace Mirage
 
                     // deserialize this component
                     var comp = components[index];
-                    ThrowIfBehaviourFreed(comp);
+                    // a freed node can't read its data, and without it the rest of the message can't be found (there is
+                    // no length prefix): apply what came before it and drop the rest
+                    if (IsBehaviourFreed(comp))
+                        break;
                     OnDeserialize(comp, reader, initialState);
 
                     // check if owner values should be forwarded to observer
@@ -1247,7 +1268,8 @@ namespace Mirage
 
         public override string ToString()
         {
-            return $"Identity[{NetId}, {Name}]";
+            // used in log messages about freed objects too: Name is a native call, which throws once the node is freed
+            return $"Identity[{NetId}, {(IsInstanceValid(this) ? Name : "<freed>")}]";
         }
 
 

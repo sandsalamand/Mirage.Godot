@@ -12,6 +12,9 @@ namespace Mirage.RemoteCalls
     {
         private static readonly ILogger logger = LogFactory.GetLogger<RpcHandler>();
 
+        /// <summary>Freed network nodes an RPC arrived for, already reported. Weak keys: the managed node can be collected.</summary>
+        private static readonly ConditionalWeakTable<object, object> s_reportedFreed = new ConditionalWeakTable<object, object>();
+
         /// <summary>
         /// A call that returns a value and is waiting for its <see cref="RpcReply"/>.
         /// </summary>
@@ -77,7 +80,8 @@ namespace Mirage.RemoteCalls
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void HandleRpc(NetworkPlayer player, uint netId, int functionIndex, ArraySegment<byte> payload, int replyId, bool expectsReply)
         {
-            if (!_objectLocator.TryGetIdentity(netId, out var identity))
+            // a freed identity is as good as gone (its node list can't be rebuilt from a freed tree)
+            if (!_objectLocator.TryGetIdentity(netId, out var identity) || !Godot.GodotObject.IsInstanceValid(identity))
             {
                 if (logger.WarnEnabled()) logger.LogWarning($"Spawned object not found when handling ServerRpc message [netId={netId}]");
                 // the caller is waiting for a reply: tell it, instead of leaving its task unfinished
@@ -87,6 +91,21 @@ namespace Mirage.RemoteCalls
             }
 
             var remoteCall = identity.RemoteCallCollection.GetAbsolute(functionIndex);
+
+            // The node was freed on this side while the object is spawned (a mistake on this side, not the sender's).
+            // Running the RPC on it would throw ObjectDisposedException at its first Godot call, and the message handler
+            // would disconnect the sender for it. Drop the call, and report it once per node.
+            if (remoteCall.Behaviour is Godot.GodotObject node && !Godot.GodotObject.IsInstanceValid(node))
+            {
+                if (!s_reportedFreed.TryGetValue(node, out _))
+                {
+                    s_reportedFreed.Add(node, null);
+                    logger.LogError(identity.FreedNodeMessage(remoteCall.Behaviour, $"{remoteCall.Name} calls to it are dropped"));
+                }
+                if (expectsReply)
+                    SendFailure(player, replyId, $"the node of {remoteCall.Name} was freed on the receiving side");
+                return;
+            }
 
             if (remoteCall.InvokeType != _invokeType)
             {

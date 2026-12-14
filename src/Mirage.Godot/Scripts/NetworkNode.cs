@@ -182,6 +182,8 @@ namespace Mirage
         internal ulong _deserializeMask;
         private bool _syncObjectsInitialized;
         private ulong _syncVarHookGuard;
+        /// <summary>Set once the identity reported that this node was freed while spawned (reported once, then skipped).</summary>
+        internal bool _freedReported;
         private List<ISyncObject> syncObjects => Node.SyncObjects;
 
         public NetworkNodeSyncVars(INetworkNodeWithSyncVar node, NetworkIdentity identity)
@@ -270,7 +272,8 @@ namespace Mirage
         {
             var shouldSync = SyncSettings.ShouldSyncFrom(Identity, true);
 
-            if (logger.LogEnabled()) logger.Log($"Settings SyncObject sync on to {shouldSync} for {Node?.Name}");
+            // Name is a native call: not on a freed node
+            if (logger.LogEnabled()) logger.Log($"Settings SyncObject sync on to {shouldSync} for {(Node is GodotObject obj && !GodotObject.IsInstanceValid(obj) ? "<freed node>" : Node?.Name)}");
             for (var i = 0; i < syncObjects.Count; i++)
             {
                 syncObjects[i].SetShouldSyncFrom(shouldSync);

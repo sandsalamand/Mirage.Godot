@@ -30,7 +30,8 @@ namespace Mirage
         {
             if (logger.LogEnabled()) logger.Log("SyncVarReceiver.OnUpdateVarsMessage " + msg.NetId);
 
-            if (_objectLocator.TryGetIdentity(msg.NetId, out var localObject))
+            // a freed identity is as good as gone: nothing can be applied to it
+            if (_objectLocator.TryGetIdentity(msg.NetId, out var localObject) && Godot.GodotObject.IsInstanceValid(localObject))
             {
                 // dont throw in Validate
                 // owner or settings might have changed since client sent it
