@@ -144,6 +144,11 @@ namespace Mirage
 
         /// <summary>
         /// Event called when <see cref="Identity"/> property is changed
+        /// <para>
+        /// Each handler runs on its own: one that throws is logged, and the other handlers still run. The identity changes
+        /// in the middle of adding a character (on the server before it spawns, on a client while its spawn message is
+        /// applied), which a handler must not abort.
+        /// </para>
         /// </summary>
         public event Action<NetworkIdentity> OnIdentityChanged;
 
@@ -159,7 +164,7 @@ namespace Mirage
                     return;
 
                 _identity = value;
-                OnIdentityChanged?.Invoke(_identity);
+                NetworkWorld.InvokeEach(OnIdentityChanged, _identity, nameof(OnIdentityChanged), logger);
             }
         }
 
