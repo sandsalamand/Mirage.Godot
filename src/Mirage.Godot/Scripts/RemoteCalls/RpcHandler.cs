@@ -63,7 +63,7 @@ namespace Mirage.RemoteCalls
         internal int PendingCount => _pending.Count;
 
         /// <summary>
-        /// Handle ServerRpc from specific player, this could be one of multiple players on a single client
+        /// Handle an RPC that waits for a reply (a ServerRpc on the server, a ClientRpc on a client) from a specific player
         /// </summary>
         /// <param name="player"></param>
         /// <param name="msg"></param>
@@ -83,7 +83,7 @@ namespace Mirage.RemoteCalls
             // a freed identity is as good as gone (its node list can't be rebuilt from a freed tree)
             if (!_objectLocator.TryGetIdentity(netId, out var identity) || !Godot.GodotObject.IsInstanceValid(identity))
             {
-                if (logger.WarnEnabled()) logger.LogWarning($"Spawned object not found when handling ServerRpc message [netId={netId}]");
+                if (logger.WarnEnabled()) logger.LogWarning($"Spawned object not found when handling {_invokeType} message [netId={netId}]");
                 // the caller is waiting for a reply: tell it, instead of leaving its task unfinished
                 if (expectsReply)
                     SendFailure(player, replyId, $"the object [netId={netId}] doesn't exist on the receiving side (despawned?)");
