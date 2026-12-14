@@ -85,6 +85,26 @@ namespace Mirage
 
         /// <summary>The root of the scene file this marker was loaded from.</summary>
         public Node LevelRoot { get; private set; }
+
+        /// <summary>
+        /// False once the level is going away: the marker is outside the tree, or it or one of its ancestors (the level
+        /// root, typically) is queued for deletion. A queued level stays in the tree, and registered, until the end of the
+        /// frame, so a scene-ready message built in the frame of an unload would still list it.
+        /// </summary>
+        public bool IsLeaving
+        {
+            get
+            {
+                if (!IsInsideTree())
+                    return true;
+                for (Node node = this; node != null; node = node.GetParent())
+                {
+                    if (node.IsQueuedForDeletion())
+                        return true;
+                }
+                return false;
+            }
+        }
         public string LevelPath { get; private set; }
         public int LevelHash { get; private set; }
         public SceneManifest Manifest { get; private set; }
@@ -346,18 +366,21 @@ namespace Mirage
 
         /// <summary>
         /// The manifests of every active level, sorted by level hash. A client sends them in its scene-ready handshake.
+        /// A level that is leaving (<see cref="IsLeaving"/>: queued for deletion, or outside the tree) is left out.
         /// </summary>
         /// <param name="includePaths">Also send the scene objects' paths, so the server can say which differ (debug builds).</param>
         public static SceneManifest[] GetActiveManifests(bool includePaths = false)
         {
             return s_active
+                .Where(x => !x.IsLeaving)
                 .Select(x => includePaths ? CreateManifest(x.LevelPath, x.LevelHash, x._entries, includePaths: true) : x.Manifest)
                 .OrderBy(x => x.LevelHash)
                 .ToArray();
         }
 
         /// <summary>
-        /// Compares a client's manifests with the levels active here.
+        /// Compares a client's manifests with the levels active here. A level that is leaving here (<see cref="IsLeaving"/>)
+        /// counts as not loaded.
         /// </summary>
         /// <param name="remote">The client's manifests.</param>
         /// <param name="requireAllLocal">
@@ -375,7 +398,10 @@ namespace Mirage
             remote ??= Array.Empty<SceneManifest>();
             var local = new Dictionary<int, NetworkScene>();
             foreach (var scene in s_active)
-                local.TryAdd(scene.LevelHash, scene);
+            {
+                if (!scene.IsLeaving)
+                    local.TryAdd(scene.LevelHash, scene);
+            }
 
             var reasons = new StringBuilder();
             var detailText = new StringBuilder();
@@ -406,7 +432,7 @@ namespace Mirage
 
             if (requireAllLocal)
             {
-                foreach (var scene in s_active)
+                foreach (var scene in local.Values)
                 {
                     if (!seen.Contains(scene.LevelHash))
                         Append(reasons, $"level '{scene.LevelPath}' ({scene.Manifest.Count} scene objects) is loaded on the server but not on the client");
