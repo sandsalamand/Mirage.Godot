@@ -69,6 +69,11 @@ namespace Mirage
         /// </summary>
         private static void ReportIfUnregisteredAfterSpawn(NetworkBehaviour behaviour)
         {
+            // a freed node, or an object without a native Godot instance (eg in engine-less tests), can't be checked:
+            // GetParent would throw or crash. IsInstanceValid only looks at the managed side.
+            if (!GodotObject.IsInstanceValid(behaviour))
+                return;
+
             var spawnedIdentity = FindSpawnedAncestorIdentity(behaviour);
             if (spawnedIdentity == null)
                 return;
