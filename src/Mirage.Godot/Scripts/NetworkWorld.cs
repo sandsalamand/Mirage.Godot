@@ -110,12 +110,13 @@ namespace Mirage
             // only invoke event if values was successfully removed
             if (removed)
             {
-                if (logger.LogEnabled()) logger.Log($"Removing [netId={netId}, name={identity?.Name}] from World");
+                // ToString, not Name: the identity may be freed already
+                if (logger.LogEnabled()) logger.Log($"Removing [netId={netId}, {identity}] from World");
                 onUnspawn?.Invoke(identity);
             }
             else
             {
-                if (logger.LogEnabled()) logger.Log($"Did not remove [netId={netId}, name={identity?.Name}] from World. Maybe it was previously removed?");
+                if (logger.LogEnabled()) logger.Log($"Did not remove [netId={netId}, {identity}] from World. Maybe it was previously removed?");
             }
         }
 

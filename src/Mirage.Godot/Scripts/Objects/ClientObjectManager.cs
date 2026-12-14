@@ -444,7 +444,8 @@ namespace Mirage
 
             foreach (var identity in all)
             {
-                if (identity != null && IsInstanceValid(identity.Root))
+                // Root is a native call on the identity: check the identity first (freed here before the server unspawned it)
+                if (identity != null && IsInstanceValid(identity) && IsInstanceValid(identity.Root))
                 {
                     UnSpawn(identity);
                 }
@@ -692,6 +693,16 @@ namespace Mirage
 
             if (_client.World.TryGetIdentity(netId, out var localObject))
             {
+                // Freed on this client before the server unspawned it, eg a scene change here freed the scene's objects
+                // before the server's destroy messages arrived. Nothing is left to unspawn, and unspawning would touch the
+                // freed node (and fail this message, which disconnects the client): just forget it.
+                if (!IsInstanceValid(localObject))
+                {
+                    if (logger.LogEnabled()) logger.Log($"netId {netId} was freed on this client before the server destroyed it");
+                    _client.World.RemoveIdentity(netId);
+                    return;
+                }
+
                 UnSpawn(localObject);
             }
             else
