@@ -350,6 +350,10 @@ namespace Mirage
         /// </summary>
         /// <param name="nested">Optional: receives network nodes under Root that belong to nested identities, for diagnostics.</param>
         public List<Node> CollectNetworkNodes(List<(Node node, NetworkIdentity owner)> nested = null)
+            => CollectNetworkNodes(nested, null);
+
+        /// <param name="sharingRoot">Optional: receives the other identities in Root's subtree whose Root is the same node.</param>
+        private List<Node> CollectNetworkNodes(List<(Node node, NetworkIdentity owner)> nested, List<NetworkIdentity> sharingRoot)
         {
             var root = Root;
 
@@ -361,9 +365,12 @@ namespace Mirage
                     continue;
 
                 var otherRoot = identity.Root;
-                // same root: ambiguous, reported by RegisterRoot and the configuration warnings
                 if (otherRoot != root)
                     otherRoots.TryAdd(otherRoot, identity);
+                // same root: ambiguous. Spawn refuses it (PrepareBehavioursForSpawn); RegisterRoot and the configuration
+                // warnings report it too
+                else
+                    sharingRoot?.Add(identity);
             }
 
             // pass 2: pre-order walk, pruning at other roots before checking for a network node

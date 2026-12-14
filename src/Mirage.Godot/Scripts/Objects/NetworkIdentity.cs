@@ -292,9 +292,10 @@ namespace Mirage
             }
         }
 
-        private INetworkNode[] BuildBehaviourArray()
+        private INetworkNode[] BuildBehaviourArray() => ToBehaviourArray(CollectNetworkNodes());
+
+        private INetworkNode[] ToBehaviourArray(List<Node> nodes)
         {
-            var nodes = CollectNetworkNodes();
             // the component index is written as a byte
             if (nodes.Count > byte.MaxValue)
                 throw new InvalidOperationException($"{this} has {nodes.Count} network nodes. Only {byte.MaxValue} are allowed per NetworkIdentity.");
@@ -348,7 +349,10 @@ namespace Mirage
 
             // anything collected before spawn (SetOwner, user code) may be stale: drop it and collect again
             ReleaseBehaviourCaches();
-            var behaviours = NetworkBehaviours;
+            var sharingRoot = new List<NetworkIdentity>();
+            var nodes = CollectNetworkNodes(null, sharingRoot);
+            ThrowIfRootShared(sharingRoot);
+            var behaviours = _networkBehavioursCache = ToBehaviourArray(nodes);
             for (var i = 0; i < behaviours.Length; i++)
             {
                 behaviours[i].NetworkState.Assign(this, i);
@@ -356,6 +360,28 @@ namespace Mirage
                     nb.OnSpawnStateAssigned();
             }
             _behavioursFrozen = true;
+        }
+
+        /// <summary>
+        /// Another identity uses this identity's Root (typically sibling identities in the old container layout, not
+        /// migrated to <c>_root = "."</c>). Each would collect the other's nodes, and the last one to spawn would win the
+        /// shared nodes' state, so refuse to spawn either.
+        /// </summary>
+        private void ThrowIfRootShared(List<NetworkIdentity> sharingRoot)
+        {
+            var root = Root;
+            // also one outside Root's subtree that registered the same Root (a custom Root path)
+            var registered = GetRegistered(root);
+            if (registered != null && registered != this && !sharingRoot.Contains(registered))
+                sharingRoot.Add(registered);
+            if (sharingRoot.Count == 0)
+                return;
+
+            var others = string.Join(", ", sharingRoot.Select(x => $"'{DescribeNode(x)}'"));
+            throw new InvalidOperationException(
+                $"Can't spawn '{DescribeNode(this)}': {others} also {(sharingRoot.Count == 1 ? "uses" : "use")} '{DescribeNode(root)}' as Root, " +
+                "so they would network each other's nodes. Set _root to \".\" on a container identity (its network nodes are " +
+                "its children), or move one of them under its own root node.");
         }
 
         /// <summary>
