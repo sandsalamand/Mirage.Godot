@@ -18,7 +18,8 @@ namespace Mirage
     /// [ClientRpc]. The weaver adds a private <see cref="NetworkNodeState"/> field with an explicit
     /// <see cref="NetworkState"/> implementation, and <see cref="INetworkNodeWithRpc"/> and
     /// <see cref="INetworkNodeWithSyncVar"/> with their methods. The default members below let such a class compile
-    /// before it is woven.
+    /// before it is woven, and let a class the weaver never processes take part as a node without network state
+    /// (see <see cref="NetworkState"/>).
     /// </para>
     /// <para>
     /// Default interface members are not visible on the class itself, so inside the class write <c>this.IsServer()</c>
@@ -48,12 +49,16 @@ namespace Mirage
         /// object spawns, and clears them in NetworkReset.
         /// <para>
         /// Implemented by <see cref="NetworkBehaviour"/> with a field, and by the weaver (a private field and an explicit
-        /// interface implementation) for any other class that implements <see cref="INetworkNode"/>.
+        /// interface implementation) for any other Godot node class that implements <see cref="INetworkNode"/>.
+        /// </para>
+        /// <para>
+        /// Null for a node without network state: a class the weaver didn't process (from an assembly it doesn't
+        /// process, or not woven yet). Such a node is supported as a node with no sync state: it takes a ComponentIndex
+        /// (RPC index offsets count it), and <see cref="Identity"/> and <see cref="ComponentIndex"/> are found from the
+        /// tree. It can't have SyncVars, SyncObjects or RPCs, which need the state.
         /// </para>
         /// </summary>
-        NetworkNodeState NetworkState => throw new System.InvalidOperationException(
-            $"{GetType().FullName} implements INetworkNode but was not processed by the Mirage weaver. " +
-            "Only Godot Node classes in an assembly the weaver processes get their network state; or implement NetworkState yourself.");
+        NetworkNodeState NetworkState => null;
     }
 
     /// <summary>
@@ -96,7 +101,8 @@ namespace Mirage
         /// </summary>
         public static bool TryGetIdentity(INetworkNode node, out NetworkIdentity identity)
         {
-            identity = node.NetworkState.Identity;
+            // no state (an unwoven node): always looked up from the tree
+            identity = node.NetworkState?.Identity;
             if (identity != null)
                 return true;
 
@@ -118,7 +124,7 @@ namespace Mirage
         /// <summary>The pushed index, or before spawn the node's current index in its identity's list. Backs <see cref="INetworkNode.ComponentIndex"/>.</summary>
         public static int GetComponentIndex(INetworkNode node)
         {
-            var pushed = node.NetworkState.ComponentIndex;
+            var pushed = node.NetworkState?.ComponentIndex ?? -1;
             if (pushed >= 0)
                 return pushed;
 
@@ -248,7 +254,7 @@ namespace Mirage
             }
 
             var state = Node.NetworkState;
-            if (state.SyncVars == this)
+            if (state != null && state.SyncVars == this)
                 state.SyncVars = null;
         }
 

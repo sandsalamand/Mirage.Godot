@@ -355,7 +355,8 @@ namespace Mirage
             var behaviours = _networkBehavioursCache = ToBehaviourArray(nodes);
             for (var i = 0; i < behaviours.Length; i++)
             {
-                behaviours[i].NetworkState.Assign(this, i);
+                // a node without state (unwoven) finds its identity and index from the tree
+                behaviours[i].NetworkState?.Assign(this, i);
                 if (behaviours[i] is NetworkBehaviour nb)
                     nb.OnSpawnStateAssigned();
             }
@@ -390,27 +391,49 @@ namespace Mirage
         /// </summary>
         private void ReleaseBehaviourCaches()
         {
-            if (_networkBehavioursWithSyncVarCache != null)
-            {
-                foreach (var syncVars in _networkBehavioursWithSyncVarCache)
-                    syncVars.Detach();
-            }
+            var syncVarsCache = _networkBehavioursWithSyncVarCache;
+            var nodes = _networkBehavioursCache;
 
-            if (_networkBehavioursCache != null)
-            {
-                foreach (var node in _networkBehavioursCache)
-                {
-                    if (node is GodotObject obj && !IsInstanceValid(obj))
-                        continue;
-                    node.NetworkState.Clear(this);
-                }
-            }
-
+            // drop the lists first: a node that fails below must not leave a frozen list behind
             _networkBehavioursCache = null;
             _networkBehavioursWithSyncVarCache = null;
             _remoteCallCollection = null;
             _visibility = null;
             _behavioursFrozen = false;
+
+            // each node on its own: one that fails doesn't stop the others' cleanup
+            if (syncVarsCache != null)
+            {
+                foreach (var syncVars in syncVarsCache)
+                {
+                    try
+                    {
+                        syncVars.Detach();
+                    }
+                    catch (Exception e)
+                    {
+                        logger.LogException(e);
+                    }
+                }
+            }
+
+            if (nodes != null)
+            {
+                foreach (var node in nodes)
+                {
+                    if (node is GodotObject obj && !IsInstanceValid(obj))
+                        continue;
+                    try
+                    {
+                        // no state: an unwoven node, nothing was pushed into it
+                        node.NetworkState?.Clear(this);
+                    }
+                    catch (Exception e)
+                    {
+                        logger.LogException(e);
+                    }
+                }
+            }
         }
 
         private NetworkNodeSyncVars[] NetworkNodeSyncVars
@@ -419,8 +442,10 @@ namespace Mirage
             {
                 if (_networkBehavioursWithSyncVarCache is null)
                 {
+                    // a node without state (unwoven) has no sync state. Both peers skip it, so the wire indexes match.
                     _networkBehavioursWithSyncVarCache = NetworkBehaviours
                         .OfType<INetworkNodeWithSyncVar>()
+                        .Where(x => x.NetworkState != null)
                         .Select(x => new NetworkNodeSyncVars(x, this))
                         .ToArray();
                 }
@@ -1281,11 +1306,20 @@ namespace Mirage
         /// </summary>
         internal void NetworkReset()
         {
+            // Node-level cleanup first, each step on its own: these touch every network node and run user code
+            // (SyncObject.Reset), and one that fails must not leave the identity half reset. The identity's own spawn
+            // state is cleared last, whatever happened here.
+            ResetSyncObjects();
+            // the network node list, the SyncVar wrappers (and their SyncObject subscriptions), the RPC collection,
+            // the visibility lookup, and the identity and index pushed into each node
+            RunResetStep(ReleaseBehaviourCaches);
+            RunResetStep(ClearObservers);
+            RunResetStep(ResetEvents);
+            RunResetStep(ReleaseRootWatcher);
+
             // an unspawned object has nothing to send (a SyncVar change in the same frame as the unspawn left it in the
             // dirty set, with World cleared below)
             SyncVarSender?.RemoveDirtyObject(this);
-
-            ResetSyncObjects();
 
             _clientStarted = false;
             _localPlayerStarted = false;
@@ -1300,14 +1334,18 @@ namespace Mirage
             World = null;
             SyncVarSender = null;
             _owner = null;
+        }
 
-            // the network node list, the SyncVar wrappers (and their SyncObject subscriptions), the RPC collection,
-            // the visibility lookup, and the identity and index pushed into each node
-            ReleaseBehaviourCaches();
-
-            ClearObservers();
-            ResetEvents();
-            ReleaseRootWatcher();
+        private static void RunResetStep(Action step)
+        {
+            try
+            {
+                step();
+            }
+            catch (Exception e)
+            {
+                logger.LogException(e);
+            }
         }
 
         private void ResetEvents()
@@ -1359,9 +1397,21 @@ namespace Mirage
 
         private void ResetSyncObjects()
         {
-            foreach (var comp in NetworkNodeSyncVars)
+            // the wrappers that exist (every spawned object has them): building them here would walk a tree that may be
+            // partly freed already
+            if (_networkBehavioursWithSyncVarCache == null)
+                return;
+
+            foreach (var comp in _networkBehavioursWithSyncVarCache)
             {
-                comp.ResetSyncObjects();
+                try
+                {
+                    comp.ResetSyncObjects();
+                }
+                catch (Exception e)
+                {
+                    logger.LogException(e);
+                }
             }
         }
 

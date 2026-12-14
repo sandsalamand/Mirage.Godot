@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Godot;
 using Xunit;
 
 namespace Mirage.CodeGen.Tests
@@ -33,6 +34,47 @@ namespace Mirage.CodeGen.Tests
             Assert.Empty((HashSet<NetworkIdentity>)Get(sender, "_dirtyObjects"));
         }
 
+        /// <summary>
+        /// An INetworkNode from an assembly the weaver doesn't process (this test assembly) uses the interface's default
+        /// NetworkState: no state, instead of an exception at spawn. Its identity is looked up from the tree.
+        /// </summary>
+        [Fact]
+        public void UnwovenNode_HasNoNetworkState()
+        {
+            var node = (INetworkNode)Uninitialized<UnwovenNode>();
+            Assert.Null(node.NetworkState);
+            // not in a tree (and no native object): no identity, and no exception from the state lookup
+            Assert.False(NetworkNodeState.TryGetIdentity(node, out var identity));
+            Assert.Null(identity);
+        }
+
+        /// <summary>
+        /// NetworkReset with a node in the frozen list that has no state (unwoven) and one whose state throws: the reset
+        /// still runs to the end. It stopped at the first such node after World and SyncVarSender were already cleared,
+        /// leaving the node list frozen and the observers and events as they were.
+        /// </summary>
+        [Fact]
+        public void NetworkReset_RunsToTheEnd_WithStatelessAndFailingNodes()
+        {
+            var identity = NewSpawnedIdentity(out var sender);
+            var woven = new PlainStateNode();
+            var nodes = new INetworkNode[] { woven, new PlainUnwovenNode(), new ThrowingStateNode() };
+            woven.State.GetType().GetMethod("Assign", All).Invoke(woven.State, new object[] { identity, 0 });
+            Set(identity, "_networkBehavioursCache", nodes);
+            InvokeEvent(identity, "_onStopServer");
+            Assert.True(EventInvoked(identity, "_onStopServer"));
+
+            Invoke(identity, "NetworkReset");
+
+            Assert.Null(Get(identity, "_networkBehavioursCache"));
+            Assert.False((bool)Get(identity, "_behavioursFrozen"));
+            Assert.False(EventInvoked(identity, "_onStopServer"));
+            Assert.Null(woven.State.Identity);
+            Assert.Null(identity.World);
+            Assert.Null(identity.SyncVarSender);
+            Assert.Equal(0u, identity.NetId);
+        }
+
         // ---- objects without the engine ----------------------------------------------------------------------------
 
         /// <summary>An identity in the state ServerObjectManager.Spawn leaves it in, with an empty frozen node list.</summary>
@@ -63,6 +105,18 @@ namespace Mirage.CodeGen.Tests
             // a GodotObject's finalizer would call into the engine
             GC.SuppressFinalize(obj);
             return obj;
+        }
+
+        private static void InvokeEvent(object identity, string field)
+        {
+            var ev = Get(identity, field);
+            ev.GetType().GetMethod("Invoke", All, Type.EmptyTypes).Invoke(ev, null);
+        }
+
+        private static bool EventInvoked(object identity, string field)
+        {
+            var ev = Get(identity, field);
+            return (bool)EventType("Mirage.Events.AddLateEventBase").GetProperty("HasInvoked", All).GetValue(ev);
         }
 
         private static object Invoke(object target, string method)
@@ -107,6 +161,33 @@ namespace Mirage.CodeGen.Tests
                 }
             }
             throw new MissingMemberException(target.GetType().Name, name);
+        }
+
+        // Network nodes. Except UnwovenNode they aren't Godot objects: the runtime skips freed Godot objects (and objects
+        // made without the engine look freed), and a live node is what these stand for.
+
+        /// <summary>A Godot node class that implements INetworkNode, from an assembly the weaver doesn't process.</summary>
+        public class UnwovenNode : Node, INetworkNode { }
+
+        /// <summary>A live network node with state, as the weaver or NetworkBehaviour gives it.</summary>
+        private sealed class PlainStateNode : INetworkNode
+        {
+            public readonly NetworkNodeState State = new NetworkNodeState();
+            public StringName Name => null;
+            NetworkNodeState INetworkNode.NetworkState => State;
+        }
+
+        /// <summary>A live network node that isn't woven: the default NetworkState.</summary>
+        private sealed class PlainUnwovenNode : INetworkNode
+        {
+            public StringName Name => null;
+        }
+
+        /// <summary>A live network node whose state getter fails.</summary>
+        private sealed class ThrowingStateNode : INetworkNode
+        {
+            public StringName Name => null;
+            NetworkNodeState INetworkNode.NetworkState => throw new InvalidOperationException("state getter failed");
         }
     }
 }
