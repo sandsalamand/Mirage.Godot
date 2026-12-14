@@ -53,6 +53,12 @@ namespace Mirage
         /// <summary>NetIds the server destroyed while their async spawn handler was still running.</summary>
         private readonly HashSet<uint> _destroyedWhileAsync = new HashSet<uint>();
 
+        /// <summary>
+        /// The newest spawn message for a netId whose async spawn handler was still running when it arrived (the server sent
+        /// the object again, for example after AssignClientAuthority). Applied to the object when the handler finishes.
+        /// </summary>
+        private readonly Dictionary<uint, SpawnMessage> _spawnAfterAsync = new Dictionary<uint, SpawnMessage>();
+
         /// <summary>Counts disconnects, so an async spawn handler can tell that the session it started in has ended.</summary>
         private int _session;
 
@@ -164,6 +170,7 @@ namespace Mirage
                 // a handler still running sees _client == null when it finishes, and frees what it made
                 _asyncInFlight.Clear();
                 _destroyedWhileAsync.Clear();
+                _spawnAfterAsync.Clear();
                 _freedLocally.Clear();
                 ClearSpawners();
                 DestroyAllClientObjects();
@@ -638,6 +645,15 @@ namespace Mirage
 
             if (logger.LogEnabled()) logger.Log($"[ClientObjectManager] Spawn: {msg}");
 
+            // Its async spawn handler is still running: starting another would make a second instance. Keep the newest
+            // message and apply it to the object when the handler finishes.
+            if (_asyncInFlight.Contains(msg.NetId))
+            {
+                if (logger.LogEnabled()) logger.Log($"[ClientObjectManager] netId:{msg.NetId} is still being created by its async spawn handler: applying this spawn message when it finishes");
+                _spawnAfterAsync[msg.NetId] = KeepPayload(msg);
+                return;
+            }
+
             // was the object already spawned?
             var existing = _client.World.TryGetIdentity(msg.NetId, out var identity);
 
@@ -650,6 +666,9 @@ namespace Mirage
                 }
                 else
                 {
+                    // a spawn message for the same object that is still waiting for its parent is replaced by this one
+                    RemoveWaiting(msg.NetId);
+
                     // network parent not spawned here yet: only possible while an async handler is still creating it
                     if (msg.SpawnValues.ParentNetId is uint parentNetId && !_client.World.TryGetIdentity(parentNetId, out _))
                     {
@@ -706,11 +725,35 @@ namespace Mirage
         {
             if (logger.LogEnabled()) logger.Log($"[ClientObjectManager] netId:{msg.NetId} waits for its network parent netId:{parentNetId}");
 
-            // the payload's buffer is reused once this handler returns: keep a copy
-            msg.Payload = msg.Payload.Count > 0 ? new ArraySegment<byte>(msg.Payload.ToArray()) : default;
             if (!_waitingForParent.TryGetValue(parentNetId, out var list))
                 _waitingForParent[parentNetId] = list = new List<SpawnMessage>();
-            list.Add(msg);
+            list.Add(KeepPayload(msg));
+        }
+
+        /// <summary>The message with a copy of its payload: the payload's buffer is reused once the message handler returns.</summary>
+        private static SpawnMessage KeepPayload(SpawnMessage msg)
+        {
+            msg.Payload = msg.Payload.Count > 0 ? new ArraySegment<byte>(msg.Payload.ToArray()) : default;
+            return msg;
+        }
+
+        /// <summary>
+        /// <paramref name="parentNetId"/> will never spawn on this client: its async spawn handler failed, or the server
+        /// destroyed it while it was being created or while it waited for its own parent. The server still has the objects
+        /// that wait for it, so they spawn now, without their network parent (each with a warning), instead of waiting forever.
+        /// </summary>
+        private void FlushWaitingChildren(uint parentNetId, string reason)
+        {
+            if (!_waitingForParent.TryGetValue(parentNetId, out var list))
+                return;
+            if (list.Count == 0)
+            {
+                _waitingForParent.Remove(parentNetId);
+                return;
+            }
+
+            logger.LogWarning($"netId {parentNetId} {reason}: spawning the {list.Count} object(s) waiting for it as their network parent without it.");
+            SpawnWaitingChildren(parentNetId);
         }
 
         private void SpawnWaitingChildren(uint parentNetId)
@@ -742,19 +785,16 @@ namespace Mirage
             return false;
         }
 
-        /// <summary>Drops a spawn that was still waiting for its parent. True if there was one.</summary>
+        /// <summary>
+        /// Drops every spawn message for <paramref name="netId"/> that is still waiting for its parent (the server can send
+        /// an object again while it waits, for example after AssignClientAuthority). True if there was one.
+        /// </summary>
         private bool RemoveWaiting(uint netId)
         {
+            var removed = false;
             foreach (var list in _waitingForParent.Values)
-            {
-                var index = list.FindIndex(m => m.NetId == netId);
-                if (index >= 0)
-                {
-                    list.RemoveAt(index);
-                    return true;
-                }
-            }
-            return false;
+                removed |= list.RemoveAll(m => m.NetId == netId) > 0;
+            return removed;
         }
 
         /// <summary>
@@ -898,18 +938,30 @@ namespace Mirage
 
                         var stillConnected = session == _session && _client != null && _client.Active;
                         var destroyed = stillConnected && _destroyedWhileAsync.Remove(msg.NetId);
+                        SpawnMessage newer = default;
+                        var hasNewer = false;
                         if (stillConnected)
+                        {
                             _asyncInFlight.Remove(msg.NetId);
+                            hasNewer = _spawnAfterAsync.Remove(msg.NetId, out newer);
+                        }
 
                         if (!stillConnected || destroyed)
                         {
                             if (logger.LogEnabled()) logger.Log($"Async spawn of netId {msg.NetId} finished after {(destroyed ? "the server destroyed it" : "the client stopped")}: freeing it");
                             if (identity != null && IsInstanceValid(identity) && IsInstanceValid(identity.Root))
                                 identity.Root.QueueFree();
+                            // objects outside its subtree (Manual parenting) that wait for it are still on the server
+                            if (destroyed)
+                                FlushWaitingChildren(msg.NetId, "was destroyed while its async spawn handler ran");
                             return;
                         }
 
                         AfterSpawn(msg, false, identity);
+
+                        // the server sent it again while the handler ran: apply the newest values to the object
+                        if (hasNewer)
+                            OnSpawn(newer);
                     }
                 }
             }
@@ -921,7 +973,11 @@ namespace Mirage
                 {
                     _asyncInFlight.Remove(msg.NetId);
                     _destroyedWhileAsync.Remove(msg.NetId);
+                    _spawnAfterAsync.Remove(msg.NetId);
                     _client.MessageHandler.LogAndCheckDisconnect(_client.Player, e);
+                    // still connected (DisconnectOnException off): its children must not wait for it forever
+                    if (session == _session && _client != null && !_client.World.TryGetIdentity(msg.NetId, out _))
+                        FlushWaitingChildren(msg.NetId, "failed to spawn (its async spawn handler threw)");
                 }
                 else
                 {
@@ -1099,6 +1155,8 @@ namespace Mirage
             else if (RemoveWaiting(netId))
             {
                 if (logger.LogEnabled()) logger.Log($"netId {netId} was destroyed while it was still waiting for its network parent");
+                // objects waiting for it as their parent would otherwise wait forever
+                FlushWaitingChildren(netId, "was destroyed while it waited for its own network parent");
             }
             else if (_freedLocally.Remove(netId))
             {
@@ -1109,6 +1167,7 @@ namespace Mirage
                 // its handler frees what it made when it finishes
                 if (logger.LogEnabled()) logger.Log($"netId {netId} was destroyed while its async spawn handler was running");
                 _destroyedWhileAsync.Add(netId);
+                _spawnAfterAsync.Remove(netId);
             }
             else
             {
