@@ -35,12 +35,14 @@ namespace Mirage.RemoteCalls
                 Payload = writer.ToArraySegment()
             };
 
-            (var task, var id) = behaviour.Identity.ClientObjectManager._rpcHandler.CreateReplyTask<T>();
+            var server = behaviour.Identity.Client.Player;
+            var rpc = behaviour.Identity.RemoteCallCollection.GetAbsolute(index);
+            (var task, var id) = behaviour.Identity.ClientObjectManager._rpcHandler.CreateReplyTask<T>(server, behaviour.Identity, $"ServerRpc {rpc.Name}");
 
             message.ReplyId = id;
 
             // reply rpcs are always reliable
-            behaviour.Identity.Client.Player.Send(message, Channel.Reliable);
+            server.Send(message, Channel.Reliable);
 
             return task;
         }

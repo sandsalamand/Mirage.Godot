@@ -38,7 +38,10 @@ namespace Mirage.RemoteCalls
             var index = behaviour.Identity.RemoteCallCollection.GetIndexOffset(behaviour) + relativeIndex;
             Validate(behaviour, index);
 
-            (var task, var id) = behaviour.Identity.ServerObjectManager._rpcHandler.CreateReplyTask<T>();
+            player = GetTarget(behaviour, player);
+
+            var rpc = behaviour.Identity.RemoteCallCollection.GetAbsolute(index);
+            (var task, var id) = behaviour.Identity.ServerObjectManager._rpcHandler.CreateReplyTask<T>(player, behaviour.Identity, $"ClientRpc {rpc.Name}");
             var message = new RpcWithReplyMessage
             {
                 NetId = behaviour.Identity.NetId,
@@ -46,8 +49,6 @@ namespace Mirage.RemoteCalls
                 ReplyId = id,
                 Payload = writer.ToArraySegment()
             };
-
-            player = GetTarget(behaviour, player);
 
             // reply rpcs are always reliable
             player.Send(message, Channel.Reliable);

@@ -16,6 +16,13 @@ namespace Mirage
     {
         private static readonly ILogger logger = LogFactory.GetLogger(typeof(ClientObjectManager));
 
+        /// <summary>
+        /// Seconds an RPC that returns a value (<c>Task&lt;T&gt;</c>) waits for the server's reply before its task fails with a
+        /// <see cref="System.TimeoutException"/>. 0 (the default) waits until the reply arrives, the client disconnects
+        /// or the object is despawned.
+        /// </summary>
+        [Export] public float ReplyTimeout;
+
         internal RpcHandler _rpcHandler;
 
         private NetworkClient _client;
@@ -74,8 +81,15 @@ namespace Mirage
             }
         }
 
+        /// <summary>Called by <see cref="NetworkClient.UpdateReceive"/> every frame</summary>
+        internal void UpdateReplyTimeouts()
+        {
+            _rpcHandler?.ExpireTimedOut(ReplyTimeout);
+        }
+
         private void OnClientDisconnected(ClientStoppedReason reason)
         {
+            _rpcHandler?.CancelAll($"the client disconnected ({reason})");
             ClearSpawners();
             DestroyAllClientObjects();
 

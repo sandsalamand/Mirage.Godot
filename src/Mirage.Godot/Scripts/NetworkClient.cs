@@ -368,7 +368,12 @@ namespace Mirage
             UpdateSent();
         }
 
-        public void UpdateReceive() => _peer?.UpdateReceive();
+        public void UpdateReceive()
+        {
+            _peer?.UpdateReceive();
+            // after receiving, so a reply that arrived this frame still counts
+            ObjectManager?.UpdateReplyTimeouts();
+        }
         public void UpdateSent()
         {
             SyncVarSender?.Update();

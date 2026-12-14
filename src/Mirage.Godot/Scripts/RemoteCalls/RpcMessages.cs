@@ -28,6 +28,13 @@ namespace Mirage.RemoteCalls
     public struct RpcReply
     {
         public int ReplyId;
+
+        /// <summary>
+        /// True: <see cref="Payload"/> holds the return value.
+        /// False: the call failed on the other side, and <see cref="Payload"/> holds the reason as a string.
+        /// </summary>
+        public bool Success;
+
         public ArraySegment<byte> Payload;
     }
 }

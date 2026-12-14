@@ -26,6 +26,13 @@ namespace Mirage
         /// </summary>
         private static HashSet<NetworkIdentity> _setCache = new HashSet<NetworkIdentity>();
 
+        /// <summary>
+        /// Seconds an RPC that returns a value (<c>Task&lt;T&gt;</c>) waits for the client's reply before its task fails with a
+        /// <see cref="System.TimeoutException"/>. 0 (the default) waits until the reply arrives, the client disconnects
+        /// or the object is despawned.
+        /// </summary>
+        [Export] public float ReplyTimeout;
+
         internal RpcHandler _rpcHandler;
 
         private NetworkServer _server;
@@ -53,12 +60,27 @@ namespace Mirage
             DefaultVisibility = new AlwaysVisible(this);
 
             _rpcHandler = new RpcHandler(_server.MessageHandler, _server.World, RpcInvokeType.ServerRpc);
+            _server.Disconnected += OnPlayerDisconnected;
 
             SpawnOrActivate();
         }
 
+        private void OnPlayerDisconnected(NetworkPlayer player)
+        {
+            _rpcHandler?.CancelFor(player, "the client disconnected before replying");
+        }
+
+        /// <summary>Called by <see cref="NetworkServer.UpdateReceive"/> every frame</summary>
+        internal void UpdateReplyTimeouts()
+        {
+            _rpcHandler?.ExpireTimedOut(ReplyTimeout);
+        }
+
         private void OnServerStopped()
         {
+            _rpcHandler?.CancelAll("the server stopped");
+            _server.Disconnected -= OnPlayerDisconnected;
+
             // todo dont send messages on server stop, only reset NI
             foreach (var obj in _server.World.SpawnedIdentities.Reverse())
             {
