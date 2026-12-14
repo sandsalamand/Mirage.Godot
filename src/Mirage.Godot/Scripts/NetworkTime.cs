@@ -64,6 +64,16 @@ namespace Mirage
             LocalFrameTimeAsDouble = LocalTime();
             LocalFrameTime = (float)LocalFrameTimeAsDouble;
         }
+
+        /// <summary>
+        /// Sets the frame time from another clock, for example a tick runner's <c>tick * fixedDeltaTime</c>.
+        /// <para>SyncSettings intervals are measured against this value, so a tick-based value makes them whole numbers of ticks.</para>
+        /// </summary>
+        internal void UpdateFrameTime(double frameTime)
+        {
+            LocalFrameTimeAsDouble = frameTime;
+            LocalFrameTime = (float)frameTime;
+        }
         internal void UpdateClient(IMessageSender client)
         {
             var now = LocalTime();

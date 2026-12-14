@@ -99,7 +99,8 @@ namespace Mirage
         public MessageHandler MessageHandler { get; private set; }
 
         /// <summary>
-        /// Set to true if you want to manually call <see cref="UpdateReceive"/> and <see cref="UpdateSent"/> and stop mirage from automatically calling them
+        /// Set to true if you want to manually call <see cref="UpdateTime"/>, <see cref="UpdateReceive"/> and <see cref="UpdateSent"/>
+        /// and stop mirage from automatically calling them (see <see cref="NetworkTickRunner"/>)
         /// </summary>
         public bool ManualUpdate = false;
 
@@ -353,19 +354,34 @@ namespace Mirage
             if (!Active)
                 return;
 
-            World.Time.UpdateFrameTime();
-            // local connection?
-            if (!IsLocalClient && Active && _connectState == ConnectState.Connected)
-            {
-                // only update things while connected
-                World.Time.UpdateClient(this);
-            }
-
+            // whoever drives the loop also owns the frame time (and the ping), see NetworkServer._Process
             if (ManualUpdate)
                 return;
 
+            UpdateTime();
             UpdateReceive();
             UpdateSent();
+        }
+
+        /// <summary>
+        /// Sets the time SyncSettings intervals are measured against (<see cref="NetworkTime.LocalFrameTime"/>), and sends a
+        /// ping when one is due. With <see cref="ManualUpdate"/>, call it before <see cref="UpdateSent"/>.
+        /// <para>Does nothing for the host's local client: it shares the server's World, whose time the server sets.</para>
+        /// </summary>
+        /// <param name="frameTime">null for the wall clock (<see cref="NetworkTime.LocalTime"/>)</param>
+        public void UpdateTime(double? frameTime = null)
+        {
+            if (!Active || IsLocalClient)
+                return;
+
+            if (frameTime.HasValue)
+                World.Time.UpdateFrameTime(frameTime.Value);
+            else
+                World.Time.UpdateFrameTime();
+
+            // only ping while connected
+            if (_connectState == ConnectState.Connected)
+                World.Time.UpdateClient(this);
         }
 
         public void UpdateReceive()

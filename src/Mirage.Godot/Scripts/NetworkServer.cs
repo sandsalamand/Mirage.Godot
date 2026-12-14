@@ -132,7 +132,8 @@ namespace Mirage
         public MessageHandler MessageHandler { get; private set; }
 
         /// <summary>
-        /// Set to true if you want to manually call <see cref="UpdateReceive"/> and <see cref="UpdateSent"/> and stop mirage from automatically calling them
+        /// Set to true if you want to manually call <see cref="UpdateTime"/>, <see cref="UpdateReceive"/> and <see cref="UpdateSent"/>
+        /// and stop mirage from automatically calling them (see <see cref="NetworkTickRunner"/>)
         /// </summary>
         public bool ManualUpdate = false;
 
@@ -297,13 +298,29 @@ namespace Mirage
             if (!Active)
                 return;
 
-            World.Time.UpdateFrameTime();
-
+            // whoever drives the loop also owns the frame time, so SyncSettings intervals can be measured on its clock
             if (ManualUpdate)
                 return;
 
+            UpdateTime();
             UpdateReceive();
             UpdateSent();
+        }
+
+        /// <summary>
+        /// Sets the time SyncSettings intervals are measured against (<see cref="NetworkTime.LocalFrameTime"/>).
+        /// With <see cref="ManualUpdate"/>, call it before <see cref="UpdateSent"/>.
+        /// </summary>
+        /// <param name="frameTime">null for the wall clock (<see cref="NetworkTime.LocalTime"/>)</param>
+        public void UpdateTime(double? frameTime = null)
+        {
+            if (!Active)
+                return;
+
+            if (frameTime.HasValue)
+                World.Time.UpdateFrameTime(frameTime.Value);
+            else
+                World.Time.UpdateFrameTime();
         }
 
         public void UpdateReceive()
