@@ -8,11 +8,7 @@ namespace Mirage.CodeGen
     {
         public static void Error(this IWeaverLogger logger, WeaverException exception)
         {
-            var message = exception.Message;
-            if (logger.EnableTrace)
-                message += "\n" + exception.ToString();
-
-            logger.Error(message, exception.MemberReference, exception.SequencePoint);
+            Error(logger, exception, exception.SequencePoint);
         }
 
         public static void Error(this IWeaverLogger logger, WeaverException exception, SequencePoint sequencePoint)
@@ -21,7 +17,7 @@ namespace Mirage.CodeGen
             if (logger.EnableTrace)
                 message += "\n" + exception.ToString();
 
-            logger.Error(message, exception.MemberReference, sequencePoint);
+            logger.Report(DiagnosticMessage.Type.Error, DiagnosticCodes.ForException(exception), message, exception.MemberReference, sequencePoint ?? exception.SequencePoint);
         }
 
         public static SequencePoint GetSequencePoint(this MethodDefinition method, Instruction instruction)

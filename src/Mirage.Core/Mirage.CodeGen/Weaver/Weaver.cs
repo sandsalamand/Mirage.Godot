@@ -40,10 +40,24 @@ namespace Mirage.Weaver
             try
             {
                 var module = assembly.MainModule;
-                if (module.HasGeneratedClass())
+                var stamp = WeaverStamp.Read(assembly);
+                if (stamp != null || module.HasGeneratedClass())
                 {
-                    logger.Warning("GeneratedClass already exists. stopping weaver. (this normally happens if weaver runs on the same DLL more than once");
-                    return ResultType.NoChanges;
+                    // the in-place weave in MSBuild skips assemblies it already wove, so this only happens when the
+                    // incremental marker was lost. Same weaver build: nothing to do. Different build: the output would be
+                    // woven twice (or by an old weaver), so ask for a rebuild instead of guessing.
+                    if (stamp == WeaverStamp.Current)
+                        return ResultType.NoChanges;
+
+                    var by = stamp == null ? "an older Mirage weaver" : $"a different Mirage weaver build ({stamp})";
+                    logger.Report(DiagnosticMessage.Type.Error, DiagnosticCodes.AlreadyWovenByOtherWeaver,
+                        $"{compiledAssembly.Name} was already woven by {by}. Rebuild the project so the weaver gets fresh compiler output.", null, null);
+                    return ResultType.Failed;
+                }
+
+                using (timer.Sample("RuntimeContract"))
+                {
+                    RuntimeContract.Check(module, logger);
                 }
 
                 readers = new Readers(module, logger);
@@ -87,13 +101,13 @@ namespace Mirage.Weaver
                     }
                 }
 
+                WeaverStamp.Write(assembly);
                 return ResultType.Success;
             }
             catch (Exception e)
             {
-                logger.Error("Exception :" + e);
-                // write line too because the error about doesn't show stacktrace
-                Console.WriteLine("[WeaverException] :" + e);
+                // a bug in the weaver, not in user code. The message includes the stack trace (folded to one line by the formatter)
+                logger.Report(DiagnosticMessage.Type.Error, DiagnosticCodes.InternalError, $"Mirage weaver crashed on {compiledAssembly.Name}: {e}", null, null);
                 return ResultType.Failed;
             }
             finally

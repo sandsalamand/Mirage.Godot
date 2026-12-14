@@ -126,26 +126,29 @@ namespace Mirage.CodeGen
                     if (assembly.FoundPath == null)
                     {
                         var hint = assembly.ReferenceHint;
-                        if (hint.EndsWith(".dll") || hint.EndsWith(".exe"))
+                        if ((hint.EndsWith(".dll") || hint.EndsWith(".exe")) && File.Exists(hint))
                         {
+                            // full path from MSBuild's @(ReferencePath): exactly what the compiler used
                             assembly.FoundPath = hint;
                         }
-
-                        var hintDll = hint + ".dll";
-                        if (File.Exists(hintDll))
+                        else
                         {
-                            assembly.FoundPath = hintDll;
-                        }
-
-                        if (_hintDirectories != null)
-                        {
-                            foreach (var dir in _hintDirectories)
+                            var hintDll = hint + ".dll";
+                            if (File.Exists(hintDll))
                             {
-                                var guess = Path.Combine(dir, assembly.FileName + ".dll");
-                                if (File.Exists(guess))
+                                assembly.FoundPath = hintDll;
+                            }
+
+                            if (_hintDirectories != null)
+                            {
+                                foreach (var dir in _hintDirectories)
                                 {
-                                    assembly.FoundPath = guess;
-                                    break;
+                                    var guess = Path.Combine(dir, assembly.FileName + ".dll");
+                                    if (File.Exists(guess))
+                                    {
+                                        assembly.FoundPath = guess;
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -155,6 +158,24 @@ namespace Mirage.CodeGen
                     return fileName != null;
                 }
             }
+
+            // not in the reference list (eg the weaver was given only hint directories): look in the hint directories by name
+            if (_hintDirectories != null)
+            {
+                foreach (var dir in _hintDirectories)
+                {
+                    foreach (var candidate in new[] { dllName, exeName })
+                    {
+                        var guess = Path.Combine(dir, candidate);
+                        if (File.Exists(guess))
+                        {
+                            fileName = guess;
+                            return true;
+                        }
+                    }
+                }
+            }
+
             fileName = null;
             return false;
         }
