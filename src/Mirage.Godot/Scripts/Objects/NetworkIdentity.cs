@@ -781,6 +781,13 @@ namespace Mirage
         private NetworkRootWatcher _rootWatcher;
         private bool _rootWatcherPending;
 
+        /// <summary>Root, while this identity listens to its ChildOrderChanged (see <see cref="OnRootChildOrderChanged"/>).</summary>
+        private Node _watchedRoot;
+        /// <summary>Root's child count, internal children included, when it last changed: tells an addition from a removal.</summary>
+        private int _watchedRootChildCount;
+        /// <summary>True while this identity adds or moves the watcher itself.</summary>
+        private bool _movingRootWatcher;
+
         /// <summary>At spawn, on the server and on a remote client: make sure Root has a <see cref="NetworkRootWatcher"/>.</summary>
         private void WatchRoot()
         {
@@ -831,8 +838,74 @@ namespace Mirage
 
             var watcher = new NetworkRootWatcher { Name = nameof(NetworkRootWatcher) };
             watcher.Watch(this);
-            root.AddChild(watcher, false, InternalMode.Back);
             _rootWatcher = watcher;
+            _movingRootWatcher = true;
+            try
+            {
+                root.AddChild(watcher, false, InternalMode.Back);
+            }
+            finally
+            {
+                _movingRootWatcher = false;
+            }
+            ListenToRoot(root);
+        }
+
+        /// <summary>
+        /// Godot frees a node's children the most recently added first, whatever their order in the tree (MoveChild and
+        /// InternalMode don't change it). A node added to Root after the watcher, such as a network node reparented directly
+        /// under Root after the spawn, would be freed before the watcher unspawns the object. So the identity listens to
+        /// Root's ChildOrderChanged, and adds the watcher again after every addition.
+        /// </summary>
+        private void ListenToRoot(Node root)
+        {
+            if (_watchedRoot != root)
+            {
+                StopListeningToRoot();
+                _watchedRoot = root;
+                root.ChildOrderChanged += OnRootChildOrderChanged;
+            }
+            _watchedRootChildCount = root.GetChildCount(true);
+        }
+
+        private void StopListeningToRoot()
+        {
+            var root = _watchedRoot;
+            _watchedRoot = null;
+            if (root != null && IsInstanceValid(root))
+                root.ChildOrderChanged -= OnRootChildOrderChanged;
+        }
+
+        /// <summary>
+        /// Root's children changed (Godot emits this inside and outside the tree). After an addition the watcher is removed
+        /// and added again, so it is the last child added. Godot refuses add_child on a node that is busy with its children,
+        /// so an addition that went through means Root isn't busy now, and the watcher can be moved at once.
+        /// </summary>
+        private void OnRootChildOrderChanged()
+        {
+            var root = _watchedRoot;
+            if (_movingRootWatcher || root == null || !IsInstanceValid(root))
+                return;
+
+            var count = root.GetChildCount(true);
+            var added = count > _watchedRootChildCount;
+            _watchedRootChildCount = count;
+
+            var watcher = _rootWatcher;
+            if (!added || watcher == null || !IsInstanceValid(watcher) || watcher.GetParent() != root)
+                return;
+
+            _movingRootWatcher = true;
+            try
+            {
+                root.RemoveChild(watcher);
+                root.AddChild(watcher, false, InternalMode.Back);
+            }
+            finally
+            {
+                _movingRootWatcher = false;
+            }
+            _watchedRootChildCount = root.GetChildCount(true);
         }
 
         /// <summary>
@@ -843,6 +916,7 @@ namespace Mirage
         {
             _rootWatcher?.Disarm();
             _rootWatcher = null;
+            StopListeningToRoot();
         }
 
         /// <summary>NetworkReset: the object no longer needs unspawning when Root is freed.</summary>
@@ -850,6 +924,7 @@ namespace Mirage
         {
             var watcher = _rootWatcher;
             _rootWatcher = null;
+            StopListeningToRoot();
             if (watcher == null || !IsInstanceValid(watcher))
                 return;
 
@@ -865,6 +940,7 @@ namespace Mirage
                 return;
             // it is being freed: NetworkReset must leave it alone
             _rootWatcher = null;
+            StopListeningToRoot();
 
             // Root leaves the tree before its children are freed. Still inside: only the watcher itself was freed.
             var root = watcher.GetParent();
