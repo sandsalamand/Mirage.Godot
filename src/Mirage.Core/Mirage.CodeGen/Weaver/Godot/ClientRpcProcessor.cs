@@ -85,11 +85,11 @@ namespace Mirage.Weaver
 
             var worker = md.Body.GetILProcessor();
 
-            // if (IsClient)
+            // if (ShouldInvokeLocally(this, target, player, excludeOwner))
             // {
             //    call the body
             // }
-            CallBody(worker, rpc, target);
+            CallBody(worker, rpc, target, excludeOwner);
 
             // NetworkWriter writer = NetworkWriterPool.GetWriter()
             var writer = md.AddLocal<PooledNetworkWriter>();
@@ -154,7 +154,7 @@ namespace Mirage.Weaver
 
 
 
-        private void InvokeLocally(ILProcessor worker, RpcTarget target, Action body)
+        private void InvokeLocally(ILProcessor worker, RpcTarget target, bool excludeOwner, Action body)
         {
             // if (IsLocalClient) {
             var endif = worker.Create(OpCodes.Nop);
@@ -169,9 +169,11 @@ namespace Mirage.Weaver
                 worker.Append(worker.Create(OpCodes.Ldarg_1));
             else
                 worker.Append(worker.Create(OpCodes.Ldnull));
+            // excludeOwner: the host must skip the body if it owns the object
+            worker.Append(worker.Create(excludeOwner.OpCode_Ldc()));
 
             // call function
-            worker.Append(worker.Create(OpCodes.Call, () => ClientRpcSender.ShouldInvokeLocally(default, default, default)));
+            worker.Append(worker.Create(OpCodes.Call, () => ClientRpcSender.ShouldInvokeLocally(default, default, default, default)));
             worker.Append(worker.Create(OpCodes.Brfalse, endif));
 
             body();
@@ -181,9 +183,9 @@ namespace Mirage.Weaver
 
         }
 
-        private void CallBody(ILProcessor worker, MethodDefinition rpc, RpcTarget target)
+        private void CallBody(ILProcessor worker, MethodDefinition rpc, RpcTarget target, bool excludeOwner)
         {
-            InvokeLocally(worker, target, () =>
+            InvokeLocally(worker, target, excludeOwner, () =>
             {
                 InvokeBody(worker, rpc);
                 // if target is owner or player we can return after invoking locally

@@ -131,6 +131,12 @@ namespace Mirage.Weaver
             if (syncVar.IsWrapped)
             {
                 propertySiteProcessor.Getters[fd] = get;
+                // constructors (field initializers) store into the wrapper directly, see PropertySiteProcessor
+                propertySiteProcessor.WrappedFields[fd] = new WrappedField
+                {
+                    OriginalType = syncVar.OriginalType,
+                    SetValue = module.ImportReference(fd.FieldType.Resolve().GetMethod("set_Value")),
+                };
             }
         }
 

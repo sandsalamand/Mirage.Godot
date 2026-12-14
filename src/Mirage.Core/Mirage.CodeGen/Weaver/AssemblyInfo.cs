@@ -4,3 +4,4 @@ using System.Runtime.CompilerServices;
 [assembly: AssemblyVersion("146.2.2")]
 
 [assembly: InternalsVisibleTo("Mirage.Tests")]
+[assembly: InternalsVisibleTo("Mirage.CodeGen.Tests")]

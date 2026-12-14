@@ -41,11 +41,16 @@ namespace Mirage.Weaver.NetworkBehaviours
             Worker.Append(Worker.Create(OpCodes.Stloc, DirtyBitsLocal));
         }
 
-        protected override void WriteBaseCall()
+        protected override bool WriteBaseCall()
         {
-            base.WriteBaseCall();
+            // only store the base return value if there was a base call:
+            // `stloc` with nothing on the stack is invalid IL (DirtyLocal already starts false, InitLocals is set)
+            if (!base.WriteBaseCall())
+                return false;
+
             // we also need to store return value for Serialize
             Worker.Append(Worker.Create(OpCodes.Stloc, DirtyLocal));
+            return true;
         }
 
         public void WriteIfInitial(Action Body)

@@ -123,15 +123,21 @@ namespace Mirage.Weaver
                 var foundTypes = new List<FoundType>();
                 foreach (var type in module.Types)
                 {
-                    ProcessType(type, foundTypes);
-
-                    foreach (var nested in type.NestedTypes)
-                    {
-                        ProcessType(nested, foundTypes);
-                    }
+                    ProcessTypeAndNested(type, foundTypes);
                 }
 
                 return foundTypes;
+            }
+        }
+
+        private void ProcessTypeAndNested(TypeDefinition type, List<FoundType> foundTypes)
+        {
+            ProcessType(type, foundTypes);
+
+            // nested types at any depth, eg Outer.Middle.MyBehaviour
+            foreach (var nested in type.NestedTypes)
+            {
+                ProcessTypeAndNested(nested, foundTypes);
             }
         }
 

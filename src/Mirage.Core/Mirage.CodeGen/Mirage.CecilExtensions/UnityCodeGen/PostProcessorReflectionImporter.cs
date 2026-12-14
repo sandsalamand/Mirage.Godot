@@ -85,48 +85,96 @@ namespace Mirage.CodeGen
 
             return base.ImportReference(type, context);
         }
+        /// <summary>
+        /// Maps a method from the Mirage.Godot assembly the weaver was compiled against to the matching
+        /// method in the module being woven (the game compiles its own copy of Mirage).
+        /// <para>
+        /// The match is by name, generic arity and parameter type names, even when there is only one candidate:
+        /// if the two copies of Mirage have drifted apart we must fail here, instead of emitting a call with the wrong arguments.
+        /// </para>
+        /// </summary>
         public override MethodReference ImportReference(MethodBase method, IGenericParameterProvider context)
         {
             if (TryGetMirageType(method.DeclaringType, out var mirageType))
             {
-                var methods = mirageType.GetMethods(method.Name);
-                if (methods.Length == 1)
-                    return methods[0];
+                // compare against the open definition, so generic parameters have the same names on both sides (T vs T, not Int32 vs T)
+                var definition = GetOpenDefinition(method);
+                var match = FindMatchingMethod(mirageType, definition);
 
-                MethodDefinition match = null;
-                foreach (var m in methods)
+                // constructed generic method, eg SyncVarEqual<int> or RegisterRequest<object>:
+                // return an instance with the same type arguments, not the open definition
+                if (method.IsGenericMethod && !method.IsGenericMethodDefinition)
                 {
-                    var methodParams = method.GetParameters();
-                    var mParams = m.Parameters;
-                    if (mParams.Count != methodParams.Length)
-                        continue;
-
-                    var allParamsMatch = true;
-                    for (var i = 0; i < methodParams.Length; i++)
-                    {
-                        var paramTypeName = methodParams[i].ParameterType.Name;
-                        var mParamTypeName = mParams[i].ParameterType.Name;
-                        if (paramTypeName != mParamTypeName)
-                        {
-                            break;
-                        }
-                    }
-
-                    if (allParamsMatch)
-                    {
-                        if (match != null)
-                            throw new Exception($"Multiple methods with the same params. type={method.DeclaringType.FullName} method={method.Name}");
-
-                        match = m;
-                    }
+                    var instance = new GenericInstanceMethod(match);
+                    foreach (var argument in method.GetGenericArguments())
+                        instance.GenericArguments.Add(ImportReference(argument, context));
+                    return instance;
                 }
 
-                if (match != null)
-                    throw new Exception($"Failed to find field in Mirage.Godot. type={method.DeclaringType.FullName} method={method.Name}");
                 return match;
             }
 
             return base.ImportReference(method, context);
+        }
+
+        private static MethodBase GetOpenDefinition(MethodBase method)
+        {
+            var declaringType = method.DeclaringType;
+            if (declaringType != null && declaringType.IsConstructedGenericType)
+                method = MethodBase.GetMethodFromHandle(method.MethodHandle, declaringType.GetGenericTypeDefinition().TypeHandle);
+
+            if (method is MethodInfo info && info.IsGenericMethod && !info.IsGenericMethodDefinition)
+                method = info.GetGenericMethodDefinition();
+
+            return method;
+        }
+
+        private static MethodDefinition FindMatchingMethod(TypeDefinition mirageType, MethodBase method)
+        {
+            var parameters = method.GetParameters();
+            var genericArity = method.IsGenericMethod ? method.GetGenericArguments().Length : 0;
+            var candidates = mirageType.GetMethods(method.Name);
+
+            MethodDefinition match = null;
+            foreach (var candidate in candidates)
+            {
+                if (candidate.Parameters.Count != parameters.Length)
+                    continue;
+                if (candidate.GenericParameters.Count != genericArity)
+                    continue;
+                if (candidate.IsStatic != method.IsStatic)
+                    continue;
+
+                var allParamsMatch = true;
+                for (var i = 0; i < parameters.Length; i++)
+                {
+                    if (parameters[i].ParameterType.Name != candidate.Parameters[i].ParameterType.Name)
+                    {
+                        allParamsMatch = false;
+                        break;
+                    }
+                }
+
+                if (!allParamsMatch)
+                    continue;
+
+                if (match != null)
+                    throw new Exception($"Multiple methods with the same params. type={method.DeclaringType.FullName} method={method.Name}");
+
+                match = candidate;
+            }
+
+            if (match == null)
+            {
+                var wanted = $"{method.Name}({string.Join(", ", parameters.Select(p => p.ParameterType.Name))})";
+                var found = candidates.Length == 0
+                    ? "no method with that name"
+                    : string.Join("; ", candidates.Select(c => $"{c.Name}({string.Join(", ", c.Parameters.Select(p => p.ParameterType.Name))})"));
+                throw new Exception($"Failed to find method {mirageType.FullName}.{wanted} in {mirageType.Module.Name}. Found: {found}. " +
+                    "The Mirage runtime compiled into this assembly does not match the Mirage.Godot copy the weaver was built against.");
+            }
+
+            return match;
         }
         public override FieldReference ImportReference(FieldInfo field, IGenericParameterProvider context)
         {
@@ -134,7 +182,8 @@ namespace Mirage.CodeGen
             {
                 var fieldRef = mirageType.GetField(field.Name);
                 if (fieldRef == null)
-                    throw new Exception($"Failed to find field in Mirage.Godot. type={field.DeclaringType.FullName} field={field.Name}");
+                    throw new Exception($"Failed to find field {mirageType.FullName}.{field.Name} in {mirageType.Module.Name}. " +
+                        "The Mirage runtime compiled into this assembly does not match the Mirage.Godot copy the weaver was built against.");
                 return fieldRef;
             }
 

@@ -24,7 +24,7 @@ namespace Mirage.RemoteCalls
             behaviour.Identity.Client.Player.Send(message, channelId);
         }
 
-        public static Task SendWithReturn<T>(INetworkNode behaviour, int relativeIndex, NetworkWriter writer, bool requireAuthority)
+        public static Task<T> SendWithReturn<T>(INetworkNode behaviour, int relativeIndex, NetworkWriter writer, bool requireAuthority)
         {
             var index = behaviour.Identity.RemoteCallCollection.GetIndexOffset(behaviour) + relativeIndex;
             Validate(behaviour, index, requireAuthority);

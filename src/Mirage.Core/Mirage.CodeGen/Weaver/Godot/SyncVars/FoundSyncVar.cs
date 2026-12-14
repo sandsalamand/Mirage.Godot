@@ -66,7 +66,9 @@ namespace Mirage.Weaver.SyncVars
                 return true;
             }
 
-            if (typeReference.Resolve().IsDerivedFrom<INetworkNode>())
+            // NetworkBehaviour, or any other node implementing INetworkNode.
+            // (IsDerivedFrom only walks base classes, so it was never true for an interface and these SyncVars were never wrapped)
+            if (typeReference.Resolve()?.Implements<INetworkNode>() == true)
             {
                 wrapType = Module.ImportReference<NetworkBehaviorSyncvar>();
                 return true;
