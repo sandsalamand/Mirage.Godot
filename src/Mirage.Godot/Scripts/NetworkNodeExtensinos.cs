@@ -12,7 +12,7 @@ namespace Mirage
     public static class NetworkNodeExtensions
     {
         private static readonly ILogger logger = LogFactory.GetLogger(typeof(NetworkNodeExtensions));
-        private static readonly ConditionalWeakTable<NetworkBehaviour, object> _reportedUnregistered = new ConditionalWeakTable<NetworkBehaviour, object>();
+        private static readonly ConditionalWeakTable<Node, object> _reportedUnregistered = new ConditionalWeakTable<Node, object>();
         private static readonly object _reported = new object();
 
         // todo decide which of these should be extension methods vs static only
@@ -28,15 +28,18 @@ namespace Mirage
         public static NetworkPlayer GetClientPlayer(INetworkNode node) => node.Identity.Client.Player;
         public static NetworkPlayer GetServerLocalPlayer(INetworkNode node) => node.Identity.Server.LocalPlayer;
 
-        public static void InitSyncObject(NetworkBehaviour behaviour, ISyncObject syncObject) => behaviour.InitSyncObject(syncObject);
-        public static void SetDeserializeMask(NetworkBehaviour behaviour, ulong dirtyBit, int offset) => behaviour.NetworkNodeSyncVars.SetDeserializeMask(dirtyBit, offset);
-        public static ulong SyncVarDirtyBits(NetworkBehaviour behaviour) => behaviour.NetworkNodeSyncVars._syncVarDirtyBits;
-        public static void SetDirtyBit(NetworkBehaviour behaviour, ulong bitMask)
+        // The weaver-called helpers take INetworkNode, so they work for NetworkBehaviour and for any other node class that
+        // implements INetworkNode (eg a RigidBody2D script). They reach the per-node state through INetworkNode.NetworkState.
+        // No overloads: the weaver imports these by name and checks the signature.
+        public static void InitSyncObject(INetworkNode node, ISyncObject syncObject) => node.NetworkState.SyncObjects.Add(syncObject);
+        public static void SetDeserializeMask(INetworkNode node, ulong dirtyBit, int offset) => node.NetworkState.SyncVars.SetDeserializeMask(dirtyBit, offset);
+        public static ulong SyncVarDirtyBits(INetworkNode node) => node.NetworkState.SyncVars._syncVarDirtyBits;
+        public static void SetDirtyBit(INetworkNode node, ulong bitMask)
         {
-            var syncVars = behaviour.NetworkNodeSyncVars;
+            var syncVars = node.NetworkState.SyncVars;
             if (syncVars == null)
             {
-                ReportIfUnregisteredAfterSpawn(behaviour);
+                ReportIfUnregisteredAfterSpawn(node);
                 return;
             }
 
@@ -46,45 +49,45 @@ namespace Mirage
         // note: hook guard will return true before setup,
         //       this means that syncvar hooks will never be invoked before setup
         //       this should be fine because before setup should only be the constructor most of the time
-        public static bool GetSyncVarHookGuard(NetworkBehaviour behaviour, ulong bitMask)
+        public static bool GetSyncVarHookGuard(INetworkNode node, ulong bitMask)
         {
-            var syncVars = behaviour.NetworkNodeSyncVars;
+            var syncVars = node.NetworkState.SyncVars;
             if (syncVars == null)
             {
-                ReportIfUnregisteredAfterSpawn(behaviour);
+                ReportIfUnregisteredAfterSpawn(node);
                 return true;
             }
 
             return syncVars.GetSyncVarHookGuard(bitMask);
         }
 
-        public static void SetSyncVarHookGuard(NetworkBehaviour behaviour, ulong bitMask, bool value) => behaviour.NetworkNodeSyncVars?.SetSyncVarHookGuard(bitMask, value);
+        public static void SetSyncVarHookGuard(INetworkNode node, ulong bitMask, bool value) => node.NetworkState.SyncVars?.SetSyncVarHookGuard(bitMask, value);
         public static bool SyncVarEqual<T>(T value, T fieldValue) => EqualityComparer<T>.Default.Equals(value, fieldValue);
 
         /// <summary>
-        /// A null <see cref="NetworkBehaviour.NetworkNodeSyncVars"/> is expected before the object is spawned
+        /// A null <see cref="NetworkNodeState.SyncVars"/> is expected before the object is spawned
         /// (for example a SyncVar set in a constructor or _Ready). After spawn it means the NetworkIdentity never
-        /// registered this behaviour, so its SyncVars won't sync and its hooks won't run. Log that once per
-        /// behaviour instead of failing silently.
+        /// registered this node, so its SyncVars won't sync and its hooks won't run. Log that once per
+        /// node instead of failing silently.
         /// </summary>
-        private static void ReportIfUnregisteredAfterSpawn(NetworkBehaviour behaviour)
+        private static void ReportIfUnregisteredAfterSpawn(INetworkNode node)
         {
             // a freed node, or an object without a native Godot instance (eg in engine-less tests), can't be checked:
             // the tree walk would throw or crash. IsInstanceValid only looks at the managed side.
-            if (!GodotObject.IsInstanceValid(behaviour))
+            if (node is not Node godotNode || !GodotObject.IsInstanceValid(godotNode))
                 return;
 
             // the same rule as every other lookup: the nearest identity whose Root is this node or an ancestor.
             // TryGetIdentity, not Identity: a setter on an orphan node must not throw here.
-            if (!behaviour.TryGetIdentity(out var identity) || !identity.IsSpawned)
+            if (!NetworkNodeState.TryGetIdentity(node, out var identity) || !identity.IsSpawned)
                 return;
 
-            if (_reportedUnregistered.TryGetValue(behaviour, out _))
+            if (_reportedUnregistered.TryGetValue(godotNode, out _))
                 return;
-            _reportedUnregistered.Add(behaviour, _reported);
+            _reportedUnregistered.Add(godotNode, _reported);
 
-            var path = NetworkIdentity.DescribeNode(behaviour);
-            logger.LogError($"A SyncVar changed on '{path}' after {identity} was spawned, but this NetworkBehaviour is not in that identity's network node list. " +
+            var path = NetworkIdentity.DescribeNode(godotNode);
+            logger.LogError($"A SyncVar changed on '{path}' after {identity} was spawned, but this node is not in that identity's network node list. " +
                 "The change will not be synced and SyncVar hooks will not run. The list is fixed at spawn: was this node added (or moved here) after the object spawned?");
         }
     }

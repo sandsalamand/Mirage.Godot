@@ -49,7 +49,7 @@ namespace Mirage.Weaver
                 ProcessMethod(md, foundType);
             }
 
-            if (!foundType.IsNetworkBehaviour)
+            if (!foundType.IsNetworkNode)
             {
                 foreach (var fd in foundType.TypeDefinition.Fields)
                 {
@@ -66,12 +66,12 @@ namespace Mirage.Weaver
         private void ProcessFields(FieldDefinition fd, FoundType foundType)
         {
             if (fd.HasCustomAttribute<SyncVarAttribute>())
-                logger.Error($"SyncVar {fd.Name} must be inside a NetworkBehaviour. {foundType.TypeDefinition.Name} is not a NetworkBehaviour", fd);
+                logger.Error($"SyncVar {fd.Name} must be inside a NetworkBehaviour or a Node implementing INetworkNode. {foundType.TypeDefinition.Name} is neither", fd);
 
             // only check SyncObjects inside Monobehaviours
             if (foundType.IsMonoBehaviour && SyncObjectProcessor.ImplementsSyncObject(fd.FieldType))
             {
-                logger.Error($"{fd.Name} is a SyncObject and can not be used inside Monobehaviour. {foundType.TypeDefinition.Name} is not a NetworkBehaviour", fd);
+                logger.Error($"{fd.Name} is a SyncObject and can only be used inside a NetworkBehaviour or a Node implementing INetworkNode. {foundType.TypeDefinition.Name} is neither", fd);
             }
         }
 
@@ -111,9 +111,9 @@ namespace Mirage.Weaver
             if (attribute == null)
                 return;
 
-            if (!foundType.IsNetworkBehaviour)
+            if (!foundType.IsNetworkNode)
             {
-                logger.Error($"{attribute.AttributeType.Name} method {md.Name} must be declared in a NetworkBehaviour", md);
+                logger.Error($"{attribute.AttributeType.Name} method {md.Name} must be declared in a NetworkBehaviour or a Node implementing INetworkNode", md);
             }
         }
 
@@ -136,9 +136,9 @@ namespace Mirage.Weaver
                 return false;
             }
 
-            if (!foundType.IsNetworkBehaviour)
+            if (!foundType.IsNetworkNode)
             {
-                logger.Error($"{attribute.AttributeType.Name} method {md.Name} must be declared in a NetworkBehaviour", md);
+                logger.Error($"{attribute.AttributeType.Name} method {md.Name} must be declared in a NetworkBehaviour or a Node implementing INetworkNode", md);
                 return false;
             }
 

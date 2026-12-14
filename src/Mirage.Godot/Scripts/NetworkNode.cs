@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Godot;
@@ -11,18 +12,48 @@ namespace Mirage
     /// <summary>
     /// A node that takes part in networking for a <see cref="NetworkIdentity"/>. Any node type can implement it,
     /// including the identity's Root itself.
+    /// <para>
+    /// A class that derives from a Godot node type (RigidBody2D, CharacterBody2D, Area2D, Node2D, ...) and implements
+    /// this interface is woven like a <see cref="NetworkBehaviour"/>: it can use [SyncVar], SyncObjects, [ServerRpc] and
+    /// [ClientRpc]. The weaver adds a private <see cref="NetworkNodeState"/> field with an explicit
+    /// <see cref="NetworkState"/> implementation, and <see cref="INetworkNodeWithRpc"/> and
+    /// <see cref="INetworkNodeWithSyncVar"/> with their methods. The default members below let such a class compile
+    /// before it is woven.
+    /// </para>
+    /// <para>
+    /// Default interface members are not visible on the class itself, so inside the class write <c>this.IsServer()</c>
+    /// (the extension methods in <see cref="NetworkNodeExtensions"/>), or add a one-line property:
+    /// <c>public NetworkIdentity Identity => NetworkNodeState.GetIdentity(this);</c>.
+    /// Not <c>=> ((INetworkNode)this).Identity</c>: a public Identity property on the class implements the interface
+    /// member itself, so that would call itself forever.
+    /// For sync settings, implement <see cref="INetworkNodeWithSettingsResource"/>.
+    /// </para>
     /// </summary>
     public interface INetworkNode
     {
         StringName Name { get; }
-        NetworkIdentity Identity { get; }
-        int ComponentIndex { get; }
+
+        /// <summary>
+        /// The network object this node is part of: the identity pushed at spawn, or before spawn the nearest identity
+        /// whose Root is this node or one of its ancestors (<see cref="NetworkIdentity.FindFor"/>).
+        /// </summary>
+        /// <exception cref="System.InvalidOperationException">No NetworkIdentity owns this node.</exception>
+        NetworkIdentity Identity => NetworkNodeState.GetIdentity(this);
+
+        /// <summary>Index of this node in <see cref="NetworkIdentity.NetworkBehaviours"/>; -1 if it isn't in the list.</summary>
+        int ComponentIndex => NetworkNodeState.GetComponentIndex(this);
 
         /// <summary>
         /// Per-node state. The owning <see cref="NetworkIdentity"/> writes its identity and the node's index into it when the
         /// object spawns, and clears them in NetworkReset.
+        /// <para>
+        /// Implemented by <see cref="NetworkBehaviour"/> with a field, and by the weaver (a private field and an explicit
+        /// interface implementation) for any other class that implements <see cref="INetworkNode"/>.
+        /// </para>
         /// </summary>
-        NetworkNodeState NetworkState { get; }
+        NetworkNodeState NetworkState => throw new System.InvalidOperationException(
+            $"{GetType().FullName} implements INetworkNode but was not processed by the Mirage weaver. " +
+            "Only Godot Node classes in an assembly the weaver processes get their network state; or implement NetworkState yourself.");
     }
 
     /// <summary>
@@ -59,6 +90,40 @@ namespace Mirage
             Identity = null;
             ComponentIndex = -1;
         }
+
+        /// <summary>
+        /// The pushed identity, or before spawn the nearest identity whose Root is the node or one of its ancestors.
+        /// </summary>
+        public static bool TryGetIdentity(INetworkNode node, out NetworkIdentity identity)
+        {
+            identity = node.NetworkState.Identity;
+            if (identity != null)
+                return true;
+
+            return NetworkIdentity.TryFindFor(node as Node, out identity);
+        }
+
+        /// <summary><see cref="TryGetIdentity"/>, but throws if no identity owns the node. Backs <see cref="INetworkNode.Identity"/>.</summary>
+        /// <exception cref="InvalidOperationException">No NetworkIdentity owns this node.</exception>
+        public static NetworkIdentity GetIdentity(INetworkNode node)
+        {
+            if (TryGetIdentity(node, out var identity))
+                return identity;
+
+            throw new InvalidOperationException($"Network node '{NetworkIdentity.DescribeNode(node as Node)}' is not part of a network object: " +
+                "neither it nor any of its ancestors is the Root of a NetworkIdentity. " +
+                "Add a NetworkIdentity as a direct child of the object's top node (Root unset), or set the identity's Root.");
+        }
+
+        /// <summary>The pushed index, or before spawn the node's current index in its identity's list. Backs <see cref="INetworkNode.ComponentIndex"/>.</summary>
+        public static int GetComponentIndex(INetworkNode node)
+        {
+            var pushed = node.NetworkState.ComponentIndex;
+            if (pushed >= 0)
+                return pushed;
+
+            return GetIdentity(node).IndexOf(node);
+        }
     }
 
     /// <summary>
@@ -73,6 +138,23 @@ namespace Mirage
         public SyncSettings SyncSettings { get; }
     }
 
+    /// <summary>
+    /// Sync settings for network nodes that don't derive from <see cref="NetworkBehaviour"/>, so they can't inherit its
+    /// From/To/Timing/Interval exports. Implement this interface and add one line:
+    /// <code>[Export] public NetworkSyncSettings SyncSettingsResource { get; set; }</code>
+    /// <para>
+    /// Neither the weaver nor a source generator can add the export for you: Godot builds the inspector's property list
+    /// in its own source generator, which sees neither.
+    /// </para>
+    /// </summary>
+    public interface INetworkNodeWithSettingsResource : INetworkNodeWithSettings
+    {
+        /// <summary>The settings; null uses <see cref="SyncSettings.Default"/>. Can be a shared .tres preset.</summary>
+        NetworkSyncSettings SyncSettingsResource { get; }
+
+        SyncSettings INetworkNodeWithSettings.SyncSettings => SyncSettingsResource?.Value ?? Mirage.SyncSettings.Default;
+    }
+
     public interface INetworkNodeWithRpc : INetworkNode
     {
         int GetRpcCount();
@@ -81,7 +163,7 @@ namespace Mirage
 
     public interface INetworkNodeWithSyncVar : INetworkNode
     {
-        List<ISyncObject> SyncObjects { get; }
+        List<ISyncObject> SyncObjects => NetworkState.SyncObjects;
         bool SerializeSyncVars(NetworkWriter writer, bool initial);
         void DeserializeSyncVars(NetworkReader reader, bool initial);
     }

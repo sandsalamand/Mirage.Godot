@@ -83,7 +83,7 @@ namespace Mirage.Weaver
                 {
                     foreach (var foundType in foundTypes)
                     {
-                        if (foundType.IsNetworkBehaviour)
+                        if (foundType.IsNetworkNode)
                             modified |= WeaveNetworkBehavior(foundType);
                     }
                 }
@@ -165,7 +165,12 @@ namespace Mirage.Weaver
                 parent = parent.TryResolveParent();
             }
 
-            foundTypes.Add(new FoundType(type, isNetworkBehaviour, isMonoBehaviour));
+            // Any Godot Node class that implements INetworkNode is woven like a NetworkBehaviour (RigidBody2D, CharacterBody2D,
+            // Area2D, Node2D, ...). NetworkBehaviour itself is excluded: it implements the interfaces by hand.
+            var isNetworkNode = isNetworkBehaviour
+                || (isMonoBehaviour && !type.Is<NetworkBehaviour>() && type.Implements<INetworkNode>());
+
+            foundTypes.Add(new FoundType(type, isNetworkNode, isMonoBehaviour));
         }
 
         private bool WeaveNetworkBehavior(FoundType foundType)
@@ -180,12 +185,22 @@ namespace Mirage.Weaver
                 if (NetworkBehaviourProcessor.WasProcessed(behaviour)) { continue; }
 
                 modified |= new NetworkBehaviourProcessor(behaviour, readers, writers, propertySiteProcessor, logger).Process();
+
+                // The first class in the chain that implements INetworkNode without deriving from NetworkBehaviour gets
+                // what NetworkBehaviour would have given it as a base class. Done right after that class is processed and
+                // before its derived classes, so they can override its methods and call base.
+                if (NetworkNodeRootProcessor.IsInterfaceRoot(behaviour))
+                {
+                    new NetworkNodeRootProcessor(behaviour, logger).Process();
+                    modified = true;
+                }
             }
             return modified;
         }
 
         /// <summary>
-        /// Returns all base types that are between the type and NetworkBehaviour
+        /// Returns all base types that are between the type and NetworkBehaviour,
+        /// or between the type and the first base class that is not a network node in this module (eg RigidBody2D)
         /// </summary>
         /// <param name="foundType"></param>
         /// <returns></returns>
@@ -193,10 +208,17 @@ namespace Mirage.Weaver
         {
             var behaviourClasses = new List<TypeDefinition>();
 
+            var module = foundType.TypeDefinition.Module;
             var type = foundType.TypeDefinition;
             while (type != null)
             {
                 if (type.Is<NetworkBehaviour>())
+                {
+                    break;
+                }
+
+                // engine types, other assemblies and classes that are not network nodes are not woven
+                if (type.Module != module || !type.Implements<INetworkNode>())
                 {
                     break;
                 }
@@ -214,16 +236,16 @@ namespace Mirage.Weaver
         public readonly TypeDefinition TypeDefinition;
 
         /// <summary>
-        /// Is Derived From NetworkBehaviour
+        /// Derived from NetworkBehaviour, or a Godot Node class that implements INetworkNode
         /// </summary>
-        public readonly bool IsNetworkBehaviour;
+        public readonly bool IsNetworkNode;
 
         public readonly bool IsMonoBehaviour;
 
-        public FoundType(TypeDefinition typeDefinition, bool isNetworkBehaviour, bool isMonoBehaviour)
+        public FoundType(TypeDefinition typeDefinition, bool isNetworkNode, bool isMonoBehaviour)
         {
             TypeDefinition = typeDefinition;
-            IsNetworkBehaviour = isNetworkBehaviour;
+            IsNetworkNode = isNetworkNode;
             IsMonoBehaviour = isMonoBehaviour;
         }
 

@@ -48,31 +48,10 @@ namespace Mirage
         /// </para>
         /// </summary>
         /// <exception cref="InvalidOperationException">No NetworkIdentity owns this node.</exception>
-        public NetworkIdentity Identity
-        {
-            get
-            {
-                if (TryGetIdentity(out var identity))
-                    return identity;
-
-                throw new InvalidOperationException($"NetworkBehaviour '{NetworkIdentity.DescribeNode(this)}' is not part of a network object: " +
-                    "neither it nor any of its ancestors is the Root of a NetworkIdentity. " +
-                    "Add a NetworkIdentity as a direct child of the object's top node (Root unset), or set the identity's Root.");
-            }
-        }
+        public NetworkIdentity Identity => NetworkNodeState.GetIdentity(this);
 
         /// <summary>Like <see cref="Identity"/>, but returns false instead of throwing.</summary>
-        public bool TryGetIdentity(out NetworkIdentity identity)
-        {
-            // push: assigned by the identity while spawned
-            identity = NetworkState.Identity;
-            if (identity != null)
-                return true;
-
-            // pull: before spawn, look it up from the tree
-            if (logger.LogEnabled()) logger.Log($"Finding NetworkIdentity for {Name}");
-            return NetworkIdentity.TryFindFor(this, out identity);
-        }
+        public bool TryGetIdentity(out NetworkIdentity identity) => NetworkNodeState.TryGetIdentity(this, out identity);
 
         /// <summary>
         /// Returns the index of the component on this object
