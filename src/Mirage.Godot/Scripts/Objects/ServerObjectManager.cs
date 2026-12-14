@@ -529,22 +529,35 @@ namespace Mirage
             identity.SendToRemoteObservers(new ObjectDestroyMessage { NetId = identity.NetId });
 
             identity.ClearObservers();
-            if (_server.LocalClientActive)
-            {
-                // see ClientObjectManager.UnSpawn for comments
-                if (identity.HasAuthority)
-                    identity.CallStopAuthority();
 
-                identity.StopClient();
+            // A stop handler that throws must not leave the object half unspawned (out of the world, but still holding
+            // its NetId, World and node list), so the reset runs whatever the handlers do. Their exception still propagates.
+            try
+            {
+                if (_server.LocalClientActive)
+                {
+                    // see ClientObjectManager.UnSpawn for comments
+                    if (identity.HasAuthority)
+                        identity.CallStopAuthority();
+
+                    identity.StopClient();
+                }
             }
-
-            identity.StopServer();
-
-            identity.NetworkReset();
-            // when unspawning, dont destroy the server's object
-            if (destroyServerObject)
+            finally
             {
-                identity.Root.QueueFree();
+                try
+                {
+                    identity.StopServer();
+                }
+                finally
+                {
+                    identity.NetworkReset();
+                    // when unspawning, dont destroy the server's object
+                    if (destroyServerObject)
+                    {
+                        identity.Root.QueueFree();
+                    }
+                }
             }
         }
 

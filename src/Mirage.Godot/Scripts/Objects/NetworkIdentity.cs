@@ -542,13 +542,19 @@ namespace Mirage
         }
 
         /// <summary>
-        /// Registers <see cref="Root"/> when this node gets a parent, and unspawns the object when its node is freed on the
-        /// server, for example by QueueFree or a scene change.
+        /// Registers <see cref="Root"/> when this node gets a parent, and unspawns the object when this node is freed on the
+        /// server before Root's <see cref="NetworkRootWatcher"/> unspawned it.
         /// </summary>
         /// <remarks>
         /// Unspawning must not use _ExitTree: Godot also calls that on Reparent and RemoveChild, which would
         /// unspawn the object for every client. Removing a spawned object from the tree without freeing it
         /// (for example to pool it) leaves it spawned; call ServerObjectManager.Destroy to unspawn it.
+        /// <para>
+        /// When Root is freed (QueueFree, Free, a freed ancestor, a scene change) the watcher unspawns the object first,
+        /// while every node is alive. This PREDELETE covers the identity node freed on its own (Root stays), an identity
+        /// that is its own Root (its PREDELETE runs before its children are freed), and Root freed in the frame it spawned,
+        /// before the watcher was added.
+        /// </para>
         /// <para>
         /// Registration uses NOTIFICATION_PARENTED, which Godot also sends during PackedScene.Instantiate, so a prefab
         /// instance resolves before it is added to the tree. This class is sealed; C# _Notification overrides don't call
@@ -574,6 +580,70 @@ namespace Mirage
                         ServerObjectManager.Destroy(this, destroyServerObject: false);
                     break;
             }
+        }
+
+        private NetworkRootWatcher _rootWatcher;
+        private bool _rootWatcherPending;
+
+        /// <summary>Server side, at spawn: make sure Root has a <see cref="NetworkRootWatcher"/>.</summary>
+        private void WatchRoot()
+        {
+            if (_rootWatcher != null || _rootWatcherPending)
+                return;
+
+            // Deferred: Root can be busy adding or removing children right now (a spawn from a child's _Ready), and
+            // add_child fails then. Deferred calls run before the frame's queued frees, so a QueueFree in the same frame
+            // is still covered. Until then this identity's own PREDELETE unspawns the object.
+            _rootWatcherPending = true;
+            Callable.From(AttachRootWatcher).CallDeferred();
+        }
+
+        private void AttachRootWatcher()
+        {
+            _rootWatcherPending = false;
+            if (!IsInstanceValid(this) || !IsServer || _rootWatcher != null)
+                return;
+
+            var root = Root;
+            // an identity that is its own Root needs none: its PREDELETE runs before its children are freed
+            if (root == this || !IsInstanceValid(root))
+                return;
+
+            var watcher = new NetworkRootWatcher { Name = nameof(NetworkRootWatcher) };
+            watcher.Watch(this);
+            root.AddChild(watcher, false, InternalMode.Back);
+            _rootWatcher = watcher;
+        }
+
+        /// <summary>NetworkReset: the object no longer needs unspawning when Root is freed.</summary>
+        private void ReleaseRootWatcher()
+        {
+            var watcher = _rootWatcher;
+            _rootWatcher = null;
+            if (watcher == null || !IsInstanceValid(watcher))
+                return;
+
+            watcher.Disarm();
+            // QueueFree, not RemoveChild: NetworkReset can run inside a tree notification, while Root is busy
+            watcher.QueueFree();
+        }
+
+        /// <summary>Root's watcher is being freed: Root is being freed, and every node of the object is still alive.</summary>
+        internal void OnRootWatcherFreed(NetworkRootWatcher watcher)
+        {
+            if (_rootWatcher != watcher)
+                return;
+            // it is being freed: NetworkReset must leave it alone
+            _rootWatcher = null;
+
+            // Root leaves the tree before its children are freed. Still inside: only the watcher itself was freed.
+            var root = watcher.GetParent();
+            if (root == null || root.IsInsideTree() || root != Root)
+                return;
+
+            // destroyServerObject: false, because Root is already being freed
+            if (IsServer)
+                ServerObjectManager.Destroy(this, destroyServerObject: false);
         }
 
         internal void StartServer()
@@ -944,6 +1014,8 @@ namespace Mirage
 
             foreach (var behaviour in NetworkNodeSyncVars)
                 behaviour.InitializeSyncObjects();
+
+            WatchRoot();
         }
 
         internal void SetClientValues(ClientObjectManager clientObjectManager, SpawnMessage msg)
@@ -1209,6 +1281,7 @@ namespace Mirage
 
             ClearObservers();
             ResetEvents();
+            ReleaseRootWatcher();
         }
 
         private void ResetEvents()

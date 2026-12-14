@@ -1,0 +1,45 @@
+using Godot;
+
+namespace Mirage
+{
+    /// <summary>
+    /// Unspawns a spawned object when its <see cref="NetworkIdentity.Root"/> is freed, while every node of the object is
+    /// still alive. The identity adds it on the server at spawn, as an internal child of Root, and NetworkReset removes it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When a node is freed (QueueFree, Free, a freed ancestor, or a scene change, which in Godot 4.5 takes the old scene
+    /// out of the tree at once and frees it a frame later), Godot first removes it from its parent and then frees its
+    /// children, the most recently added first. In the leaf layout (<c>Player/[NetworkIdentity, NetworkTransform2D, ...]</c>)
+    /// the identity's own NOTIFICATION_PREDELETE comes after every node added after it was freed, so their OnStopServer and
+    /// OnStopClient handlers ran on disposed objects. This node is added after the object's own nodes, so it is freed
+    /// first, and its PREDELETE runs while they are all alive.
+    /// </para>
+    /// <para>
+    /// By then the nodes are out of the tree (GetTree() is null), but nothing is busy: a handler can still move a node out
+    /// of the object or add one to the old parent. ServerObjectManager.Destroy unspawns inside the tree.
+    /// A Reparent or RemoveChild frees nothing, so it doesn't unspawn.
+    /// </para>
+    /// <para>Internal: GetChildren(), GetChildCount() and node searches don't see it, and it is never saved.</para>
+    /// </remarks>
+    public sealed partial class NetworkRootWatcher : Node
+    {
+        private NetworkIdentity _identity;
+
+        internal void Watch(NetworkIdentity identity) => _identity = identity;
+
+        /// <summary>The identity unspawned: freeing this node must not unspawn it again.</summary>
+        internal void Disarm() => _identity = null;
+
+        public override void _Notification(int what)
+        {
+            if (what != NotificationPredelete)
+                return;
+
+            var identity = _identity;
+            _identity = null;
+            if (identity != null && IsInstanceValid(identity))
+                identity.OnRootWatcherFreed(this);
+        }
+    }
+}
