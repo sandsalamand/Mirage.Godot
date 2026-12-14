@@ -1162,6 +1162,10 @@ namespace Mirage
         /// </summary>
         internal void NetworkReset()
         {
+            // an unspawned object has nothing to send (a SyncVar change in the same frame as the unspawn left it in the
+            // dirty set, with World cleared below)
+            SyncVarSender?.RemoveDirtyObject(this);
+
             ResetSyncObjects();
 
             _clientStarted = false;

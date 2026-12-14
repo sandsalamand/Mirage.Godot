@@ -376,8 +376,15 @@ namespace Mirage
         }
         public void UpdateSent()
         {
-            SyncVarSender?.Update();
-            _peer?.UpdateSent();
+            // the peer flushes reliable batches, resends and acks: it must run every frame, even if syncing throws
+            try
+            {
+                SyncVarSender?.Update();
+            }
+            finally
+            {
+                _peer?.UpdateSent();
+            }
         }
 
         internal void RegisterMessageHandlers()

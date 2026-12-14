@@ -402,6 +402,9 @@ namespace Mirage
             }
             else if (!identity.IsSceneObject)
             {
+                // no NetworkReset here, so HasAuthority and NetId stay readable until the node is freed. Pending
+                // owner-to-server changes can't be sent any more (the server destroyed the object), so drop them.
+                identity.SyncVarSender?.RemoveDirtyObject(identity);
                 identity.Root.QueueFree();
             }
             else
