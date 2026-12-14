@@ -46,6 +46,12 @@ namespace Mirage
         private bool _isDisconnected = false;
 
         /// <summary>
+        /// True once this player has been disconnected, by either side. Messages sent to it are ignored, and messages from
+        /// it that are still being handled (the rest of the batch it was disconnected in) are dropped.
+        /// </summary>
+        public bool IsDisconnected => _isDisconnected;
+
+        /// <summary>
         /// Backing field for <see cref="Identity"/>
         /// </summary>
         private NetworkIdentity _identity;

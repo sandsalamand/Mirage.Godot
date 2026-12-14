@@ -89,6 +89,21 @@ namespace Mirage
                 try
                 {
                     var msgType = MessagePacker.UnpackId(networkReader);
+
+                    // A handler that disconnects (an exception with DisconnectOnException, a handler that disconnects on
+                    // purpose, or the server disconnecting the sender) doesn't stop the rest of the batch it came in. By
+                    // then the session's objects, pending calls and scene state are cleaned up, so those messages are dropped
+                    // here instead of reaching handlers that would throw, warn or act on what is gone.
+                    if (player.IsDisconnected)
+                    {
+                        if (logger.LogEnabled())
+                        {
+                            var name = MessagePacker.MessageTypes.TryGetValue(msgType, out var type) ? type.Name : $"id {msgType}";
+                            logger.Log($"Dropping {name} from {player}: the connection has closed");
+                        }
+                        return;
+                    }
+
                     InvokeHandler(player, msgType, networkReader);
                 }
                 catch (Exception e)

@@ -588,8 +588,10 @@ namespace Mirage
                 }
                 else
                 {
-                    // todo remove or replace with assert
-                    if (logger.WarnEnabled()) logger.LogWarning($"No player found for message received from client {connection}");
+                    // The player was disconnected while the rest of the batch it sent was being handled (a handler
+                    // disconnected it): the peer only delivers messages for connections it knows, and the server forgets the
+                    // player at once. Dropped, as MessageHandler drops a disconnected player's messages.
+                    if (logger.LogEnabled()) logger.Log($"Dropping a message from {connection}: its player has disconnected");
                 }
             }
         }
