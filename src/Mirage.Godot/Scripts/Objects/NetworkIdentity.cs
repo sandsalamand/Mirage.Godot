@@ -736,8 +736,8 @@ namespace Mirage
         /// <para>
         /// When Root is freed (QueueFree, Free, a freed ancestor, a scene change) the watcher unspawns the object first,
         /// while every node is alive. This PREDELETE covers the identity node freed on its own (Root stays), an identity
-        /// that is its own Root (its PREDELETE runs before its children are freed), and Root freed in the frame it spawned,
-        /// before the watcher was added.
+        /// that is its own Root (its PREDELETE runs before its children are freed), and Root freed before its watcher was
+        /// added (the watcher is added at spawn, or later in the frame if Root was busy with its children then).
         /// </para>
         /// <para>
         /// Registration uses NOTIFICATION_PARENTED, which Godot also sends during PackedScene.Instantiate, so a prefab
@@ -787,17 +787,41 @@ namespace Mirage
             if (_rootWatcher != null || _rootWatcherPending)
                 return;
 
-            // Deferred: Root can be busy adding or removing children right now (a spawn from a child's _Ready), and
-            // add_child fails then. Deferred calls run before the frame's queued frees, so a QueueFree in the same frame
-            // is still covered. Until then this identity's own PREDELETE unspawns the object.
+            // At once when Root can take a child now, so a Root freed with Free() in the frame it spawned is covered too.
+            // This runs in the middle of the spawn (on the server before NetId is set, so IsServer is still false).
+            if (CanChangeChildrenNow(Root))
+            {
+                AttachRootWatcher();
+                return;
+            }
+
+            // Deferred: Root is busy adding its children (a spawn from a child's _EnterTree or _Ready while Root enters
+            // the tree), and add_child fails then. Deferred calls run before the frame's queued frees, so a QueueFree in
+            // the same frame is still covered. Until then this identity's own PREDELETE unspawns the object.
             _rootWatcherPending = true;
-            Callable.From(AttachRootWatcher).CallDeferred();
+            Callable.From(AttachRootWatcherDeferred).CallDeferred();
+        }
+
+        /// <summary>
+        /// False while <paramref name="node"/> may be busy with its children: it is inside the tree but not ready yet, so it
+        /// is entering the tree and its children's _EnterTree and _Ready are running. Godot refuses add_child and
+        /// remove_child on a busy node. Not caught: a node that re-enters the tree is ready already.
+        /// </summary>
+        private static bool CanChangeChildrenNow(Node node)
+            => node == null || !IsInstanceValid(node) || !node.IsInsideTree() || node.IsNodeReady();
+
+        private void AttachRootWatcherDeferred()
+        {
+            _rootWatcherPending = false;
+            // unspawned (or freed) before the deferred call ran
+            if (!IsInstanceValid(this) || !(IsServer || IsClient))
+                return;
+            AttachRootWatcher();
         }
 
         private void AttachRootWatcher()
         {
-            _rootWatcherPending = false;
-            if (!IsInstanceValid(this) || !(IsServer || IsClient) || _rootWatcher != null)
+            if (_rootWatcher != null)
                 return;
 
             var root = Root;
