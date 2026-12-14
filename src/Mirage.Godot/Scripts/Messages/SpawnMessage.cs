@@ -45,8 +45,16 @@ namespace Mirage.Messages
         public Vector2? Scale2d;
         /// <summary>Name of the object's root node (not the NetworkIdentity node). Engine-generated names are not sent.</summary>
         public string Name;
-        /// <summary>Visible and not <see cref="Node.ProcessModeEnum.Disabled"/>. See <see cref="NetworkIdentity.SetNetworkActive"/>.</summary>
-        public bool? SelfActive;
+        /// <summary>
+        /// The root's visibility (CanvasItem and Node3D roots). Sent apart from <see cref="Processing"/>: a hidden root can
+        /// still process. See <see cref="NetworkIdentity.SetNetworkActiveState"/>.
+        /// </summary>
+        public bool? Visible;
+        /// <summary>
+        /// The root processes: its ProcessMode is not <see cref="Node.ProcessModeEnum.Disabled"/> (Disabled also takes its
+        /// CollisionObjects out of physics). See <see cref="NetworkIdentity.SetNetworkActiveState"/>.
+        /// </summary>
+        public bool? Processing;
         /// <summary>NetId of the network parent. Only set if the receiving client already has that parent.</summary>
         public uint? ParentNetId;
         /// <summary>Path from the parent identity's root to the node to attach under. Empty means the parent root itself.</summary>
@@ -86,8 +94,11 @@ namespace Mirage.Messages
             if (!string.IsNullOrEmpty(Name))
                 Append(ref first, $"Name={Name}");
 
-            if (SelfActive.HasValue)
-                Append(ref first, $"SelfActive={SelfActive.Value}");
+            if (Visible.HasValue)
+                Append(ref first, $"Visible={Visible.Value}");
+
+            if (Processing.HasValue)
+                Append(ref first, $"Processing={Processing.Value}");
 
             if (ParentNetId.HasValue)
                 Append(ref first, $"ParentNetId={ParentNetId.Value}");

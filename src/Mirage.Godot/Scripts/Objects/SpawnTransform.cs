@@ -149,11 +149,13 @@ namespace Mirage
 
         /// <summary>
         /// Active means visible (for CanvasItem and Node3D roots) and not <see cref="Node.ProcessModeEnum.Disabled"/>.
+        /// <para>The spawn message sends the two separately (<see cref="SpawnValues.Visible"/>, <see cref="SpawnValues.Processing"/>).</para>
         /// </summary>
-        public static bool IsActive(Node root)
+        public static bool IsActive(Node root) => root.ProcessMode != Node.ProcessModeEnum.Disabled && IsVisible(root);
+
+        /// <summary>The root's own Visible for CanvasItem and Node3D roots; true for any other node, which has no visibility.</summary>
+        public static bool IsVisible(Node root)
         {
-            if (root.ProcessMode == Node.ProcessModeEnum.Disabled)
-                return false;
             return root switch
             {
                 CanvasItem canvasItem => canvasItem.Visible,
@@ -161,6 +163,9 @@ namespace Mirage
                 _ => true,
             };
         }
+
+        /// <summary>True for roots that have a visibility (CanvasItem and Node3D).</summary>
+        public static bool HasVisibility(Node root) => root is CanvasItem || root is Node3D;
 
         internal static void SetVisible(Node root, bool visible)
         {

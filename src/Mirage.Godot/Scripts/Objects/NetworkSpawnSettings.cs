@@ -55,18 +55,21 @@ namespace Mirage
     public enum SyncActiveOption
     {
         /// <summary>
-        /// Do nothing - leave the object in its current state.
+        /// Do nothing - leave the object in its current state. A scene object that a remote client deactivated until it
+        /// spawned gets back the visibility and ProcessMode the scene gave it.
         /// </summary>
         DoNothing,
 
         /// <summary>
-        /// Synchronize the active state of the object with the server's state.
-        /// <para>Active means visible (CanvasItem and Node3D roots) and ProcessMode not Disabled.</para>
+        /// Synchronize the active state of the object with the server's state: the root's visibility (CanvasItem and Node3D
+        /// roots) and whether it processes (ProcessMode not Disabled), each as the server has it. A root that is hidden but
+        /// processing on the server is hidden but processing on the client.
         /// </summary>
         SyncWithServer,
 
         /// <summary>
-        /// Force-enable the object, even if the server's version is disabled.
+        /// Force-enable the object, even if the server's version is disabled: visible and processing on the client, also a
+        /// root that is hidden on the server or in the scene. The server's own object is not changed.
         /// </summary>
         ForceEnable,
     }

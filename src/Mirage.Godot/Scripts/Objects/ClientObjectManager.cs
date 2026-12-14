@@ -74,11 +74,25 @@ namespace Mirage
         /// it they run their own logic on the client before the server's state arrives, and one the server destroyed
         /// before this client joined stays alive here.
         /// <para>
-        /// Off by default: a scene object the server never spawns stays disabled, so only turn it on when scene ids are
-        /// known to match (for example with a scene manifest check in the scene-ready handshake). Never applies to the host.
+        /// Deactivation starts once the client is connected (not while it is still connecting), for the scene objects
+        /// registered then and in every later <see cref="PrepareToSpawnSceneObjects"/>. When the session ends (a disconnect,
+        /// a connect that failed, the server stopping or the host leaving), every scene object gets back the ProcessMode and
+        /// visibility it had before this client changed them, so the scene works offline and a host started afterwards
+        /// spawns it as the scene saved it.
+        /// </para>
+        /// <para>
+        /// Off by default: while connected, a scene object the server never spawns stays disabled, so only turn it on when
+        /// scene ids are known to match (for example with a scene manifest check in the scene-ready handshake). Never
+        /// applies to the host.
         /// </para>
         /// </summary>
         [Export] public bool DeactivateSceneObjectsUntilSpawned;
+
+        /// <summary>
+        /// Scene objects whose active state this client changed in the current session (deactivated until spawned,
+        /// unspawned, or given the spawn message's active state). <see cref="OnClientDisconnected"/> puts them back.
+        /// </summary>
+        private readonly HashSet<NetworkIdentity> _activeStateChanged = new HashSet<NetworkIdentity>();
 
         /// <summary>
         /// This is a dictionary of the prefabs and deligates that are registered on the client with ClientScene.RegisterPrefab().
@@ -104,11 +118,14 @@ namespace Mirage
 
             _client = client;
             _client.Disconnected.AddListener(OnClientDisconnected);
+            if (!_client.IsLocalClient)
+                _client.Connected.AddListener(OnClientConnected);
 
             RegisterPrefabs(PackedScenes, true);
 
             // prepare objects right away so objects in first scene can be spawned
             // if user changes scenes without NetworkSceneManager then they will need to manually call it again
+            // (not connected yet: DeactivateSceneObjectsUntilSpawned waits for OnClientConnected)
             PrepareToSpawnSceneObjects();
 
             if (_client.IsLocalClient)
@@ -127,21 +144,77 @@ namespace Mirage
             _rpcHandler?.ExpireTimedOut(ReplyTimeout);
         }
 
+        /// <summary>
+        /// The remote client is connected: with <see cref="DeactivateSceneObjectsUntilSpawned"/>, its unspawned scene objects
+        /// are deactivated from now on. Not earlier, so a connect that fails never touches them.
+        /// </summary>
+        private void OnClientConnected(NetworkPlayer _)
+        {
+            if (DeactivateSceneObjectsUntilSpawned)
+                PrepareToSpawnSceneObjects();
+        }
+
         private void OnClientDisconnected(ClientStoppedReason reason)
         {
-            _rpcHandler?.CancelAll($"the client disconnected ({reason})");
-            _session++;
-            _waitingForParent.Clear();
-            // a handler still running sees _client == null when it finishes, and frees what it made
-            _asyncInFlight.Clear();
-            _destroyedWhileAsync.Clear();
-            _freedLocally.Clear();
-            ClearSpawners();
-            DestroyAllClientObjects();
+            try
+            {
+                _rpcHandler?.CancelAll($"the client disconnected ({reason})");
+                _session++;
+                _waitingForParent.Clear();
+                // a handler still running sees _client == null when it finishes, and frees what it made
+                _asyncInFlight.Clear();
+                _destroyedWhileAsync.Clear();
+                _freedLocally.Clear();
+                ClearSpawners();
+                DestroyAllClientObjects();
+            }
+            finally
+            {
+                // The session is over, however it ended (a disconnect, a failed connect, the server stopping or the host
+                // leaving): every scene object this client deactivated or changed gets back the state the scene gave it,
+                // so the scene works offline again and a host started next spawns it as saved.
+                RestoreSceneObjects();
+                spawnableObjects.Clear();
 
-            // reset for next run
-            _client.Disconnected.RemoveListener(OnClientDisconnected);
-            _client = null;
+                // reset for next run
+                _client.Connected.RemoveListener(OnClientConnected);
+                _client.Disconnected.RemoveListener(OnClientDisconnected);
+                _client = null;
+            }
+        }
+
+        /// <summary>Puts back the ProcessMode and visibility of every scene object this client changed in its session.</summary>
+        private void RestoreSceneObjects()
+        {
+            foreach (var identity in _activeStateChanged)
+            {
+                // freed with its level during the session
+                if (identity == null || !IsInstanceValid(identity))
+                    continue;
+                try
+                {
+                    identity.RestoreActiveState();
+                }
+                catch (Exception e)
+                {
+                    logger.LogException(e);
+                }
+            }
+            _activeStateChanged.Clear();
+        }
+
+        /// <summary>This client changed a scene object's active state: remember it, to put it back when the session ends.</summary>
+        private void TrackActiveStateChange(NetworkIdentity identity)
+        {
+            identity.ActiveStateChangedByClient = true;
+            _activeStateChanged.Add(identity);
+        }
+
+        private void DeactivateSceneObject(NetworkIdentity identity)
+        {
+            // hidden and not processing (a hidden node still processes and simulates physics)
+            identity.SetNetworkActive(false);
+            TrackActiveStateChange(identity);
         }
 
         internal void RegisterHostHandlers()
@@ -190,8 +263,9 @@ namespace Mirage
             spawnableObjects.Clear();
             var sceneObjects = this.GetAllNetworkIdentities().Where(ConsiderForSpawning);
 
-            // the host's objects are the server's, which spawned and activated them
-            var deactivate = DeactivateSceneObjectsUntilSpawned && _client != null && !_client.IsLocalClient;
+            // the host's objects are the server's, which spawned and activated them. Not before the client is connected: a
+            // connect that fails must leave the scene as it is (OnClientConnected deactivates them then)
+            var deactivate = DeactivateSceneObjectsUntilSpawned && _client != null && !_client.IsLocalClient && _client.IsConnected;
 
             foreach (var obj in sceneObjects)
             {
@@ -202,7 +276,7 @@ namespace Mirage
                     continue;
                 }
                 if (deactivate)
-                    obj.SetNetworkActive(false);
+                    DeactivateSceneObject(obj);
             }
         }
 
@@ -453,8 +527,8 @@ namespace Mirage
             if (identity.IsSceneObject)
             {
                 identity.NetworkReset();
-                // hidden and not processing (a hidden node still processes and simulates physics)
-                identity.SetNetworkActive(false);
+                // inactive until the server spawns it again; put back as the scene saved it when the session ends
+                DeactivateSceneObject(identity);
 
                 spawnableObjects[identity.SceneId.Value] = identity;
             }
@@ -500,7 +574,15 @@ namespace Mirage
                 // Root is a native call on the identity: check the identity first (freed here before the server unspawned it)
                 if (identity != null && IsInstanceValid(identity) && IsInstanceValid(identity.Root))
                 {
-                    UnSpawn(identity);
+                    // each object on its own: a stop handler that throws must not leave the others spawned
+                    try
+                    {
+                        UnSpawn(identity);
+                    }
+                    catch (Exception e)
+                    {
+                        logger.LogException(e);
+                    }
                 }
             }
             _client.World.ClearSpawnedObjects();
@@ -735,8 +817,7 @@ namespace Mirage
             var root = identity.Root;
             root.Name = ResolveSpawnName(parent, values.Name, root.Name, netId);
             SpawnTransform.Apply(root, values, parent, valuesAreLocalToParent);
-            if (values.SelfActive.HasValue)
-                identity.SetNetworkActive(values.SelfActive.Value);
+            identity.SetNetworkActiveState(values.Visible, values.Processing);
         }
 
         /// <summary>
@@ -784,8 +865,17 @@ namespace Mirage
                 SpawnTransform.Apply(root, values, parent, false);
             }
 
-            if (values.SelfActive.HasValue)
-                identity.SetNetworkActive(values.SelfActive.Value);
+            ApplyActiveValues(identity, values);
+        }
+
+        /// <summary>The spawn message's visibility and processing state, if it sent them (SyncWithServer, ForceEnable).</summary>
+        private void ApplyActiveValues(NetworkIdentity identity, in SpawnValues values)
+        {
+            if (!values.Visible.HasValue && !values.Processing.HasValue)
+                return;
+            identity.SetNetworkActiveState(values.Visible, values.Processing);
+            if (identity.IsSceneObject)
+                TrackActiveStateChange(identity);
         }
 
         private async Task OnSpawnAsync(SpawnHandlerAsyncDelegate spawnHandler, SpawnMessage msg)
@@ -902,9 +992,9 @@ namespace Mirage
                 spawnableObjects.Remove(sceneId);
                 if (logger.LogEnabled()) logger.Log($"[ClientObjectManager] Found scene object for netid:{msg.NetId}, sceneId:{sceneId:X}, obj:{foundSceneObject}");
 
-                // undo Mirage's own deactivation (an earlier unspawn), whatever SendActive says
-                if (foundSceneObject.DeactivatedByMirage)
-                    foundSceneObject.SetNetworkActive(true);
+                // start from the scene's own ProcessMode and visibility (this client deactivated it until spawned, or when the
+                // server unspawned it), then apply what the server sent: DoNothing keeps the scene's values
+                foundSceneObject.RestoreActiveState();
 
                 // A scene object is already in the tree: the server sends its world transform and never a parent. The name
                 // is not applied, so the object keeps the path it has in the scene.
@@ -913,8 +1003,7 @@ namespace Mirage
                 var parent = root.GetParent();
                 if (parent != null)
                     SpawnTransform.Apply(root, values, parent, valuesAreLocalToParent: false);
-                if (values.SelfActive.HasValue)
-                    foundSceneObject.SetNetworkActive(values.SelfActive.Value);
+                ApplyActiveValues(foundSceneObject, values);
 
                 return foundSceneObject;
             }

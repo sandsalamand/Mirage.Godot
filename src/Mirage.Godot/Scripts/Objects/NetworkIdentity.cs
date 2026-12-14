@@ -120,45 +120,91 @@ namespace Mirage
         /// </summary>
         [Export] public NetworkIdentity NetworkParent;
 
-        /// <summary>The ProcessMode Root had before <see cref="SetNetworkActive"/>(false), or null if Mirage hasn't deactivated it.</summary>
-        private ProcessModeEnum? _processModeBeforeDeactivate;
+        /// <summary>The ProcessMode Root had right before Mirage set it to Disabled, or null if Mirage hasn't disabled it.</summary>
+        private ProcessModeEnum? _processModeBeforeDisable;
 
-        /// <summary>True if <see cref="SetNetworkActive"/>(false) deactivated Root and it has not been activated since.</summary>
-        public bool DeactivatedByMirage => _processModeBeforeDeactivate.HasValue;
+        /// <summary>
+        /// Root's own ProcessMode and visibility from before Mirage first changed either (see <see cref="SetNetworkActiveState"/>),
+        /// for <see cref="RestoreActiveState"/>. Null while Mirage hasn't changed them.
+        /// </summary>
+        private (ProcessModeEnum Mode, bool Visible)? _ownActiveState;
+
+        /// <summary>True while a remote client's ClientObjectManager has Root's active state changed (scene objects).</summary>
+        internal bool ActiveStateChangedByClient { get; set; }
+
+        /// <summary>True while Mirage has Root Disabled (<see cref="SetNetworkActive"/>(false), or a spawn message that said it doesn't process).</summary>
+        public bool DeactivatedByMirage => _processModeBeforeDisable.HasValue;
+
+        /// <summary>True while Mirage has changed Root's ProcessMode or visibility and not put them back (<see cref="RestoreActiveState"/>).</summary>
+        public bool HasNetworkActiveState => _ownActiveState.HasValue;
 
         /// <summary>
         /// Godot's version of Unity's SetActive, for <see cref="Root"/>. Inactive means hidden (CanvasItem and Node3D roots)
         /// and <see cref="ProcessModeEnum.Disabled"/>: hiding alone keeps a node processing, simulating physics and
         /// reporting Area overlaps, while Disabled freezes it and takes its CollisionObjects out of physics (their
-        /// DisableMode defaults to Remove).
-        /// <para>
-        /// Deactivating remembers Root's ProcessMode, and activating restores it. Activating a root that Mirage didn't
-        /// deactivate only turns Disabled into Inherit.
-        /// </para>
+        /// DisableMode defaults to Remove). The same as <see cref="SetNetworkActiveState"/>(active, active).
         /// </summary>
-        public void SetNetworkActive(bool active)
+        public void SetNetworkActive(bool active) => SetNetworkActiveState(active, active);
+
+        /// <summary>
+        /// Sets Root's visibility (CanvasItem and Node3D roots) and whether it processes, separately: a hidden root can still
+        /// process (a dead player waiting to respawn), and a visible one can be frozen. Null leaves that part as it is.
+        /// <list type="bullet">
+        /// <item>Not processing: Root becomes <see cref="ProcessModeEnum.Disabled"/>, and the ProcessMode it had is remembered.</item>
+        /// <item>Processing: a ProcessMode Mirage disabled is restored (Inherit if it was Disabled itself); a root Mirage
+        /// didn't disable only has Disabled turned into Inherit.</item>
+        /// </list>
+        /// The first change also remembers Root's own ProcessMode and visibility, which <see cref="RestoreActiveState"/> puts
+        /// back.
+        /// </summary>
+        public void SetNetworkActiveState(bool? visible, bool? processing)
         {
+            if (!visible.HasValue && !processing.HasValue)
+                return;
+
             var root = Root;
-            if (active)
+            _ownActiveState ??= (root.ProcessMode, SpawnTransform.IsVisible(root));
+
+            if (processing == true)
             {
-                if (_processModeBeforeDeactivate.HasValue)
+                if (_processModeBeforeDisable.HasValue)
                 {
-                    root.ProcessMode = _processModeBeforeDeactivate.Value;
-                    _processModeBeforeDeactivate = null;
+                    var before = _processModeBeforeDisable.Value;
+                    _processModeBeforeDisable = null;
+                    root.ProcessMode = before != ProcessModeEnum.Disabled ? before : ProcessModeEnum.Inherit;
                 }
                 else if (root.ProcessMode == ProcessModeEnum.Disabled)
                 {
                     root.ProcessMode = ProcessModeEnum.Inherit;
                 }
-                SpawnTransform.SetVisible(root, true);
             }
-            else
+            else if (processing == false)
             {
-                if (!_processModeBeforeDeactivate.HasValue)
-                    _processModeBeforeDeactivate = root.ProcessMode;
+                _processModeBeforeDisable ??= root.ProcessMode;
                 root.ProcessMode = ProcessModeEnum.Disabled;
-                SpawnTransform.SetVisible(root, false);
             }
+
+            if (visible.HasValue)
+                SpawnTransform.SetVisible(root, visible.Value);
+        }
+
+        /// <summary>
+        /// Puts Root's ProcessMode and visibility back to what they were before Mirage first changed them, and forgets what
+        /// Mirage remembered. Does nothing if Mirage hasn't changed them. A remote client does this for every scene object
+        /// when its session ends, and before it applies a scene object's spawn values (so it starts from the scene's own).
+        /// </summary>
+        public void RestoreActiveState()
+        {
+            ActiveStateChangedByClient = false;
+            _processModeBeforeDisable = null;
+            if (!_ownActiveState.HasValue)
+                return;
+
+            var (mode, visible) = _ownActiveState.Value;
+            _ownActiveState = null;
+            var root = Root;
+            root.ProcessMode = mode;
+            SpawnTransform.SetVisible(root, visible);
         }
 
         /// <summary>

@@ -412,6 +412,14 @@ namespace Mirage
             if (!identity.IsSpawned && !identity.Root.IsInsideTree())
                 logger.LogWarning($"Spawning '{identity.Root.Name}' while it is outside the tree. Add it to the tree first: clients get its transform relative to its detached parent, and its _Ready runs after OnStartServer.");
 
+            // A remote client's session deactivated this scene object and didn't put it back (its ClientObjectManager does
+            // when the session ends). Spawn it as the scene saved it, not frozen.
+            if (!identity.IsSpawned && identity.IsSceneObject && identity.ActiveStateChangedByClient)
+            {
+                logger.LogWarning($"Scene object '{identity.Root.Name}' was still deactivated by a client session that ended. Restoring the ProcessMode and visibility the scene gave it before spawning it.");
+                identity.RestoreActiveState();
+            }
+
             identity.SetServerValues(_server, this);
 
             // special case to make sure hasAuthority is set
@@ -525,13 +533,18 @@ namespace Mirage
 
             SpawnTransform.Capture(root, attach, settings, ref values);
 
+            // visibility and processing separately: a root can be hidden and still process (a dead player waiting to respawn)
             switch (settings.SendActive)
             {
                 case SyncActiveOption.SyncWithServer:
-                    values.SelfActive = SpawnTransform.IsActive(root);
+                    if (SpawnTransform.HasVisibility(root))
+                        values.Visible = SpawnTransform.IsVisible(root);
+                    values.Processing = root.ProcessMode != ProcessModeEnum.Disabled;
                     break;
                 case SyncActiveOption.ForceEnable:
-                    values.SelfActive = true;
+                    if (SpawnTransform.HasVisibility(root))
+                        values.Visible = true;
+                    values.Processing = true;
                     break;
             }
 
