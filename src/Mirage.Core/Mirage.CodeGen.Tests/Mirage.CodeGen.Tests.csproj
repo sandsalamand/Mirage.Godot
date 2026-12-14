@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Weaver regression tests.
+
+    Each test compiles a small fixture (Fixtures/*.cs) together with the Mirage runtime sources
+    (src/Mirage.Godot/Scripts) using Roslyn plus Godot's own source generators, weaves the result
+    in-process with Mirage.CodeGen, then asserts on the diagnostics and the woven IL.
+    Every woven method is also JIT-compiled (RuntimeHelpers.PrepareMethod) to catch invalid IL.
+
+    Run:  dotnet test src/Mirage.Core/Mirage.CodeGen.Tests
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- fixtures are compiled by the tests, not by this project -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Fixtures/**</DefaultItemExcludes>
+    <!-- Mirage.Godot must only be built through Mirage.CodeGen, which passes MirageBuildingCodeGen=true. A transitive
+         reference here would build it without that property, which runs its PostBuild weave: a nested `dotnet build`
+         whose reusable MSBuild nodes keep Exec's output pipe open, hanging this build for minutes. -->
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
+    <!-- only used for its analyzer dll (Godot's source generators); not referenced or run on this project -->
+    <PackageReference Include="Godot.SourceGenerators" Version="4.5.1" IncludeAssets="none" PrivateAssets="all" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Mirage.CodeGen\Mirage.CodeGen.csproj" />
+    <!-- the same properties Mirage.CodeGen passes, so both references share one build of the runtime -->
+    <ProjectReference Include="..\..\Mirage.Godot\Mirage.Godot.csproj" Properties="MirageBuildingCodeGen=true" />
+    <ProjectReference Include="..\Mirage.Logging\Mirage.Logging.csproj" />
+    <ProjectReference Include="..\Mirage.SocketLayer\Mirage.SocketLayer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="Fixtures/**/*.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(PkgGodot_SourceGenerators)/analyzers/dotnet/cs/Godot.SourceGenerators.dll" Link="generators/Godot.SourceGenerators.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- tell the tests where the runtime sources live -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>MirageRuntimeDir</_Parameter1>
+      <_Parameter2>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../Mirage.Godot/Scripts'))</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <!-- Godot.SourceGenerators flows in from Mirage.Godot (Godot.NET.Sdk); this project has no Godot scripts -->
+  <Target Name="RemoveGodotSourceGenerators" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Filename)' == 'Godot.SourceGenerators'" />
+    </ItemGroup>
+  </Target>
+</Project>
