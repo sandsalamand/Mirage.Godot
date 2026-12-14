@@ -274,9 +274,19 @@ namespace Mirage
         }
 
 
-        public override void _ExitTree()
+        public override void _EnterTree()
         {
-            if (Active)
+            // Keep networking running while the SceneTree is paused, otherwise the connection times out.
+            // Only replaces the default (Inherit), so a ProcessMode set explicitly in the scene still wins.
+            if (ProcessMode == ProcessModeEnum.Inherit)
+                ProcessMode = ProcessModeEnum.Always;
+        }
+
+        public override void _Notification(int what)
+        {
+            // disconnect when the client's node is freed.
+            // Not _ExitTree: Godot also calls that on Reparent and RemoveChild.
+            if (what == NotificationPredelete && Active)
                 Disconnect();
         }
 

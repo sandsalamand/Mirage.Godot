@@ -136,10 +136,19 @@ namespace Mirage
         /// </summary>
         public bool ManualUpdate = false;
 
-        public override void _ExitTree()
+        public override void _EnterTree()
         {
-            // if gameobject with server on is destroyed, stop the server
-            if (Active)
+            // Keep networking running while the SceneTree is paused, otherwise remote peers time out.
+            // Only replaces the default (Inherit), so a ProcessMode set explicitly in the scene still wins.
+            if (ProcessMode == ProcessModeEnum.Inherit)
+                ProcessMode = ProcessModeEnum.Always;
+        }
+
+        public override void _Notification(int what)
+        {
+            // stop the server when its node is freed.
+            // Not _ExitTree: Godot also calls that on Reparent and RemoveChild.
+            if (what == NotificationPredelete && Active)
                 Stop();
         }
 
