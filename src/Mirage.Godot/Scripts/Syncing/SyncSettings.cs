@@ -124,7 +124,7 @@ namespace Mirage
                 return true;
 
             // no owner, then use ObserverWriter
-            if (identity.Owner == null)
+            if (identity.OwnerPlayer == null)
                 return true;
 
             return false;

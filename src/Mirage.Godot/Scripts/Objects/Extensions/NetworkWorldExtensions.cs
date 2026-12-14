@@ -29,7 +29,7 @@ namespace Mirage
                 if (identity.HasAuthority)
                 {
                     // owner might be null, but that is fine
-                    action.Invoke(identity, true, identity.Owner);
+                    action.Invoke(identity, true, identity.OwnerPlayer);
                 }
             }
         }

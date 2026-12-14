@@ -122,7 +122,7 @@ namespace Mirage.RemoteCalls
                 return true;
 
             // is owner, return ok
-            if (identity.Owner == player)
+            if (identity.OwnerPlayer == player)
                 return true;
 
             // not ok

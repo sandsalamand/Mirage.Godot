@@ -480,7 +480,7 @@ namespace Mirage
             using (var list = AutoPool<List<NetworkPlayer>>.Take())
             {
                 var enumerator = observers.GetEnumerator();
-                ListHelper.AddToList(list, enumerator, excludeLocalPlayer ? LocalPlayer : null, excludeOwner ? identity.Owner : null);
+                ListHelper.AddToList(list, enumerator, excludeLocalPlayer ? LocalPlayer : null, excludeOwner ? identity.OwnerPlayer : null);
                 NetworkServer.SendToMany(list, msg, channelId);
             }
         }

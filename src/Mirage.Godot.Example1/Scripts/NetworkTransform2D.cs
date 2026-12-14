@@ -20,7 +20,7 @@ namespace Example1
             if (!Identity.IsSpawned)
                 return;
 
-            if ((this.IsServer() && Identity.Owner == null) || this.HasAuthority())
+            if ((this.IsServer() && Identity.OwnerPlayer == null) || this.HasAuthority())
             {
                 if (logger.LogEnabled()) logger.Log($"CheckChanged: {Identity.NetId}");
                 CheckChanged();

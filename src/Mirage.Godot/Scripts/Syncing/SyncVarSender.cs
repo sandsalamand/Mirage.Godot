@@ -119,7 +119,7 @@ namespace Mirage
 
             if (identity.IsServer)
             {
-                player = identity.Owner;
+                player = identity.OwnerPlayer;
 
                 // if target player is host, dont send
                 if (player == identity.Server.LocalPlayer)

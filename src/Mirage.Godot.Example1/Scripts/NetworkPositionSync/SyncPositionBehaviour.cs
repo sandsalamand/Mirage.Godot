@@ -131,7 +131,7 @@ public partial class SyncPositionBehaviour : NetworkBehaviour
     private bool IsControlledByServer
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => !_clientAuthority || Identity.Owner == null || Identity.Owner == Identity.Server.LocalPlayer;
+        get => !_clientAuthority || Identity.OwnerPlayer == null || Identity.OwnerPlayer == Identity.Server.LocalPlayer;
     }
 
     /// <summary>

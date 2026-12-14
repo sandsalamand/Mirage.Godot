@@ -60,7 +60,7 @@ namespace Mirage.RemoteCalls
         {
             // player parameter is optional. use owner if null
             if (player == null)
-                player = behaviour.Identity.Owner;
+                player = behaviour.Identity.OwnerPlayer;
 
             // if still null throw to give useful error
             if (player == null)
@@ -116,11 +116,11 @@ namespace Mirage.RemoteCalls
             {
                 case RpcTarget.Observers:
                     // same rule as SendToObservers(excludeOwner): the host player is skipped if it owns the object
-                    if (excludeOwner && IsLocalPlayerTarget(behaviour, behaviour.Identity.Owner))
+                    if (excludeOwner && IsLocalPlayerTarget(behaviour, behaviour.Identity.OwnerPlayer))
                         return false;
                     return IsLocalPlayerObserver(behaviour);
                 case RpcTarget.Owner:
-                    return IsLocalPlayerTarget(behaviour, behaviour.Identity.Owner);
+                    return IsLocalPlayerTarget(behaviour, behaviour.Identity.OwnerPlayer);
                 case RpcTarget.Player:
                     return IsLocalPlayerTarget(behaviour, player);
             }

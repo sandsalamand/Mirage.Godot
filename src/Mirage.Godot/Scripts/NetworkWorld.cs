@@ -85,8 +85,8 @@ namespace Mirage
 
             // owner might be set before World is
             // so we need to invoke authChange now if the object has an owner
-            if (identity.Owner != null)
-                InvokeOnAuthorityChanged(identity, true, identity.Owner);
+            if (identity.OwnerPlayer != null)
+                InvokeOnAuthorityChanged(identity, true, identity.OwnerPlayer);
         }
 
         internal void RemoveIdentity(NetworkIdentity identity)

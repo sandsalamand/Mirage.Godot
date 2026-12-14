@@ -239,9 +239,16 @@ namespace Mirage
         private NetworkPlayer _owner;
 
         /// <summary>
-        /// The NetworkPlayer associated with this <see cref="NetworkIdentity">NetworkIdentity</see>. This property is only valid on server
+        /// The NetworkPlayer that owns this object. This property is only valid on server
         /// <para>Use it to return details such as the connection&apos;s identity, IP address and ready status.</para>
         /// </summary>
+        public NetworkPlayer OwnerPlayer => _owner;
+
+        /// <summary>
+        /// Old name of <see cref="OwnerPlayer"/>. It hides <see cref="Node.Owner"/>, Godot's scene-ownership pointer that
+        /// packing and saving use, so <c>identity.Owner</c> and <c>((Node)identity).Owner</c> returned different things.
+        /// </summary>
+        [Obsolete("Use OwnerPlayer. NetworkIdentity.Owner hides Node.Owner, Godot's scene ownership.")]
         public new NetworkPlayer Owner => _owner;
 
         internal void SetOwner(NetworkPlayer player)
@@ -895,9 +902,9 @@ namespace Mirage
             GetNewObservers(newObservers, initialize);
 
             // ensure player always sees objects they own
-            if (Owner != null && Owner.SceneIsReady)
+            if (OwnerPlayer != null && OwnerPlayer.SceneIsReady)
             {
-                newObservers.Add(Owner);
+                newObservers.Add(OwnerPlayer);
             }
 
             var added = AddNewObservers(initialize);
@@ -979,7 +986,7 @@ namespace Mirage
                 throw new ArgumentNullException($"Cannot assign a null owner to '{Name}'. Please use RemoveClientAuthority() instead.");
             }
 
-            if (Owner != null && player != Owner)
+            if (OwnerPlayer != null && player != OwnerPlayer)
             {
                 // Trying to assign another owner to an already owned object.
                 throw new InvalidOperationException($"Cannot assign a new owner to '{Name}' as it already has an owner. Please call RemoveClientAuthority() first.");
@@ -1006,15 +1013,15 @@ namespace Mirage
                 throw new InvalidOperationException("Only the server can call RemoveClientAuthority on spawned objects.");
             }
 
-            if (Owner?.Identity == this)
+            if (OwnerPlayer?.Identity == this)
             {
                 // You can't remove your own authority.
                 throw new InvalidOperationException($"RemoveClientAuthority cannot remove authority from the player's character '{Name}'.");
             }
 
-            if (Owner != null)
+            if (OwnerPlayer != null)
             {
-                var previousOwner = Owner;
+                var previousOwner = OwnerPlayer;
 
                 SetOwner(null);
 

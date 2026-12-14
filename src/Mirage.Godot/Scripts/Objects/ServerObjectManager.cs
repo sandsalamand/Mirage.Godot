@@ -156,7 +156,7 @@ namespace Mirage
         /// <returns></returns>
         public void ReplaceCharacter(NetworkPlayer player, NetworkIdentity identity, bool keepAuthority = false)
         {
-            if (identity.Owner != null && identity.Owner != player)
+            if (identity.OwnerPlayer != null && identity.OwnerPlayer != player)
             {
                 throw new ArgumentException($"Cannot replace player for connection. New player is already owned by a different connection {identity}");
             }
@@ -257,12 +257,12 @@ namespace Mirage
             if (!identity.IsSpawned)
             {
                 // If the object has not been spawned, then do a full spawn and update observers
-                Spawn(identity, identity.Owner);
+                Spawn(identity, identity.OwnerPlayer);
             }
             else
             {
                 // otherwise just replace his data
-                SendSpawnMessage(identity, identity.Owner);
+                SendSpawnMessage(identity, identity.OwnerPlayer);
             }
         }
 
@@ -305,7 +305,7 @@ namespace Mirage
             player.Identity = null;
             if (!keepAuthority)
             {
-                logger.Assert(identity.Owner == player, "Owner should be player that is being removed");
+                logger.Assert(identity.OwnerPlayer == player, "Owner should be player that is being removed");
                 identity.SetOwner(null);
             }
 
@@ -354,7 +354,7 @@ namespace Mirage
         }
 
         /// <summary>
-        /// Spawns the <paramref name="identity"/> and keeping owner as <see cref="NetworkIdentity.Owner"/>
+        /// Spawns the <paramref name="identity"/> and keeping owner as <see cref="NetworkIdentity.OwnerPlayer"/>
         /// </summary>
         public void Spawn(NetworkIdentity identity, NetworkPlayer owner)
         {
@@ -378,7 +378,7 @@ namespace Mirage
             // on start server in host mode
             // note: we need != null here, HasAuthority should never be null on server
             //       this is so that logic in syncvar sender works correctly
-            if (_server.LocalPlayer != null && identity.Owner == _server.LocalPlayer)
+            if (_server.LocalPlayer != null && identity.OwnerPlayer == _server.LocalPlayer)
                 identity.HasAuthority = true;
 
             if (!identity.IsSpawned)
@@ -406,7 +406,7 @@ namespace Mirage
             // one writer for owner, one for observers
             using (PooledNetworkWriter ownerWriter = NetworkWriterPool.GetWriter(), observersWriter = NetworkWriterPool.GetWriter())
             {
-                var isOwner = identity.Owner == player;
+                var isOwner = identity.OwnerPlayer == player;
 
                 var payload = CreateSpawnMessagePayload(isOwner, identity, ownerWriter, observersWriter);
 
@@ -523,7 +523,7 @@ namespace Mirage
             if (logger.LogEnabled()) logger.Log("DestroyObject instance:" + identity.NetId);
 
             _server.World.RemoveIdentity(identity);
-            identity.Owner?.RemoveOwnedObject(identity);
+            identity.OwnerPlayer?.RemoveOwnedObject(identity);
 
             identity.SendToRemoteObservers(new ObjectDestroyMessage { NetId = identity.NetId });
 

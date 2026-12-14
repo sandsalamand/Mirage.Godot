@@ -153,7 +153,7 @@ namespace JamesFrowen.PositionSync
         private bool IsControlledByServer
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get => !clientAuthority || Identity.Owner == null || Identity.Owner == Identity.Server.LocalPlayer;
+            get => !clientAuthority || Identity.OwnerPlayer == null || Identity.OwnerPlayer == Identity.Server.LocalPlayer;
         }
 
         /// <summary>

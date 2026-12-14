@@ -54,7 +54,7 @@ namespace Mirage
                 return true;
 
             // only owner of object can send to server
-            if (identity.Owner != sender)
+            if (identity.OwnerPlayer != sender)
             {
                 if (logger.WarnEnabled()) logger.LogWarning($"UpdateVarsMessage for object without authority [netId={identity.NetId}]");
                 return false;
