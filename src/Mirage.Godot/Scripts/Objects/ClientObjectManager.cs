@@ -29,10 +29,23 @@ namespace Mirage
         public NetworkClient Client => _client;
 
         /// <summary>
-        /// The node that will be the parent when spawning new PackedScene
-        /// <para>if null, the Tree's root node is used instead</para>
+        /// The parent for spawned prefabs that have no network parent, when <see cref="SpawnParentResolver"/> doesn't pick one.
+        /// <para>If null, freed or outside the tree, the tree's root is used instead.</para>
         /// </summary>
         [Export] public Node SpawnParent;
+
+        /// <summary>
+        /// Optional: picks the parent for a spawned prefab that has no network parent. Return null to fall back to
+        /// <see cref="SpawnParent"/>.
+        /// <para>Called before the object is instantiated, so it sees only the message.</para>
+        /// </summary>
+        public Func<SpawnMessage, Node> SpawnParentResolver;
+
+        /// <summary>
+        /// Spawn messages whose network parent isn't spawned on this client yet, by the parent's netId. The server sends
+        /// parents first, so this only fills up while an async spawn handler is still creating the parent.
+        /// </summary>
+        private readonly Dictionary<uint, List<SpawnMessage>> _waitingForParent = new Dictionary<uint, List<SpawnMessage>>();
 
         /// <summary>
         /// List of prefabs that will be registered with the spawning system.
@@ -90,6 +103,7 @@ namespace Mirage
         private void OnClientDisconnected(ClientStoppedReason reason)
         {
             _rpcHandler?.CancelAll($"the client disconnected ({reason})");
+            _waitingForParent.Clear();
             ClearSpawners();
             DestroyAllClientObjects();
 
@@ -410,14 +424,8 @@ namespace Mirage
             else
             {
                 identity.NetworkReset();
-                if (identity.Root is Node3D root3d)
-                {
-                    root3d.Visible = false;
-                }
-                if (identity.Root is Node2D root2d)
-                {
-                    root2d.Visible = false;
-                }
+                // hidden and not processing (a hidden node still processes and simulates physics)
+                identity.SetNetworkActive(false);
 
                 spawnableObjects[identity.SceneId.Value] = identity;
             }
@@ -497,6 +505,13 @@ namespace Mirage
                 }
                 else
                 {
+                    // network parent not spawned here yet: only possible while an async handler is still creating it
+                    if (msg.SpawnValues.ParentNetId is uint parentNetId && !_client.World.TryGetIdentity(parentNetId, out _))
+                    {
+                        WaitForParent(parentNetId, msg);
+                        return;
+                    }
+
                     var handler = GetSpawnHandler(msg.PrefabHash);
                     if (handler.IsAsyncSpawn())
                     {
@@ -509,6 +524,11 @@ namespace Mirage
                     }
                 }
                 // no else here, should never get here because of check at start of method
+            }
+            else
+            {
+                // a spawn message for an object this client already has (Respawn, ReplaceCharacter, AssignClientAuthority)
+                ApplyToExistingObject(identity, msg);
             }
 
             AfterSpawn(msg, existing, identity);
@@ -526,7 +546,168 @@ namespace Mirage
 
             // add after applying payload, but only if it is new object
             if (!alreadyExisted)
+            {
                 _client.World.AddIdentity(msg.NetId, spawnedIdentity);
+                SpawnWaitingChildren(msg.NetId);
+            }
+        }
+
+        private void WaitForParent(uint parentNetId, SpawnMessage msg)
+        {
+            if (logger.LogEnabled()) logger.Log($"[ClientObjectManager] netId:{msg.NetId} waits for its network parent netId:{parentNetId}");
+
+            // the payload's buffer is reused once this handler returns: keep a copy
+            msg.Payload = msg.Payload.Count > 0 ? new ArraySegment<byte>(msg.Payload.ToArray()) : default;
+            if (!_waitingForParent.TryGetValue(parentNetId, out var list))
+                _waitingForParent[parentNetId] = list = new List<SpawnMessage>();
+            list.Add(msg);
+        }
+
+        private void SpawnWaitingChildren(uint parentNetId)
+        {
+            if (!_waitingForParent.Remove(parentNetId, out var list))
+                return;
+
+            foreach (var msg in list)
+            {
+                // each child on its own: one that fails must not lose the others
+                try
+                {
+                    OnSpawn(msg);
+                }
+                catch (Exception e)
+                {
+                    logger.LogException(e);
+                }
+            }
+        }
+
+        /// <summary>Drops a spawn that was still waiting for its parent. True if there was one.</summary>
+        private bool RemoveWaiting(uint netId)
+        {
+            foreach (var list in _waitingForParent.Values)
+            {
+                var index = list.FindIndex(m => m.NetId == netId);
+                if (index >= 0)
+                {
+                    list.RemoveAt(index);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The parent for a spawned object: the network parent's root (or the node at <see cref="SpawnValues.ParentPath"/>
+        /// under it) if the message has one, otherwise <see cref="GetSpawnParent"/>.
+        /// <para>Public so custom spawn handlers can follow the same rules.</para>
+        /// </summary>
+        /// <param name="valuesAreLocalToParent">True if the message's transform is already in the returned node's local space.</param>
+        public Node ResolveParent(in SpawnMessage msg, out bool valuesAreLocalToParent)
+        {
+            var values = msg.SpawnValues;
+            if (values.ParentNetId is uint parentNetId && _client.World.TryGetIdentity(parentNetId, out var parentIdentity) && IsInstanceValid(parentIdentity))
+            {
+                var parentRoot = parentIdentity.Root;
+                Node attach = parentRoot;
+                if (!string.IsNullOrEmpty(values.ParentPath))
+                {
+                    attach = parentRoot.GetNodeOrNull(values.ParentPath);
+                    if (attach == null)
+                    {
+                        logger.LogWarning($"Spawn netId:{msg.NetId}: '{values.ParentPath}' not found under '{parentRoot.Name}'. Attaching to '{parentRoot.Name}' itself.");
+                        attach = parentRoot;
+                    }
+                }
+                valuesAreLocalToParent = true;
+                return attach;
+            }
+
+            valuesAreLocalToParent = false;
+            return GetSpawnParent(msg);
+        }
+
+        /// <summary>
+        /// The parent for a spawned object without a network parent: <see cref="SpawnParentResolver"/>, then
+        /// <see cref="SpawnParent"/>, then the tree's root.
+        /// </summary>
+        public Node GetSpawnParent(in SpawnMessage msg)
+        {
+            var resolved = SpawnParentResolver?.Invoke(msg);
+            if (IsUsableParent(resolved))
+                return resolved;
+
+            if (IsUsableParent(SpawnParent))
+                return SpawnParent;
+
+            if (SpawnParentResolver != null || SpawnParent != null)
+                logger.LogWarning($"Spawn netId:{msg.NetId}: no usable spawn parent (SpawnParentResolver gave {(resolved == null ? "null" : resolved.Name)}, SpawnParent is {(SpawnParent == null ? "null" : "freed or outside the tree")}). Using the tree's root.");
+            return GetTree().Root;
+        }
+
+        private static bool IsUsableParent(Node node) => node != null && IsInstanceValid(node) && node.IsInsideTree();
+
+        /// <summary>
+        /// Applies the name, transform and active state from <paramref name="values"/> to the identity's Root while it is
+        /// not in the tree yet, for the parent it is about to be added to. Custom spawn handlers can call this before their
+        /// own AddChild.
+        /// </summary>
+        public static void ApplySpawnValuesBeforeEnterTree(NetworkIdentity identity, in SpawnValues values, Node parent, bool valuesAreLocalToParent, uint netId = 0)
+        {
+            var root = identity.Root;
+            root.Name = ResolveSpawnName(parent, values.Name, root.Name, netId);
+            SpawnTransform.Apply(root, values, parent, valuesAreLocalToParent);
+            if (values.SelfActive.HasValue)
+                identity.SetNetworkActive(values.SelfActive.Value);
+        }
+
+        /// <summary>
+        /// The name for a spawned root, picked before AddChild so Godot never has to rename it:
+        /// <list type="number">
+        /// <item>the server's root name, unless it is empty or engine-generated ("@Class@123");</item>
+        /// <item>otherwise the prefab's own root name;</item>
+        /// <item>if <paramref name="parent"/> already has a child with that name: the name plus "_" and the netId. NetIds
+        /// are the same on every peer, so every client picks the same name.</item>
+        /// </list>
+        /// If even that collides, AddChild(forceReadableName: true) makes it "Name2" instead of "@Class@123".
+        /// </summary>
+        public static string ResolveSpawnName(Node parent, string sentName, string prefabName, uint netId)
+        {
+            var name = !string.IsNullOrEmpty(sentName) && !sentName.StartsWith('@') ? sentName : prefabName;
+            name = name.ValidateNodeName();
+            if (parent != null && netId != 0 && parent.HasNode(name))
+                name = $"{name}_{netId}";
+            return name;
+        }
+
+        /// <summary>
+        /// A spawn message for an object this client already has: moves it to the server's transform and active state.
+        /// The name is not applied (the node is in the tree, and renaming could collide).
+        /// </summary>
+        private void ApplyToExistingObject(NetworkIdentity identity, in SpawnMessage msg)
+        {
+            var values = msg.SpawnValues;
+            var root = identity.Root;
+            var parent = root.GetParent();
+            if (parent == null)
+                return;
+
+            if (values.ParentNetId.HasValue)
+            {
+                // only valid while it is still attached where the server says
+                var attach = ResolveParent(msg, out var local);
+                if (local && attach == parent)
+                    SpawnTransform.Apply(root, values, parent, true);
+                else if (logger.LogEnabled())
+                    logger.Log($"{identity} is not under its network parent {values.ParentNetId} on this client: keeping its transform");
+            }
+            else
+            {
+                SpawnTransform.Apply(root, values, parent, false);
+            }
+
+            if (values.SelfActive.HasValue)
+                identity.SetNetworkActive(values.SelfActive.Value);
         }
 
         private async Task OnSpawnAsync(SpawnHandlerAsyncDelegate spawnHandler, SpawnMessage msg)
@@ -590,25 +771,22 @@ namespace Mirage
                 throw;
             }
 
-            var parent = SpawnParent ?? GetTree().Root;
-            parent.AddChild(clone);
-
-            var spawnValues = msg.SpawnValues;
-            if (clone is Node3D clone3d)
+            Node parent;
+            bool valuesAreLocal;
+            try
             {
-                if (spawnValues.Position.HasValue)
-                    clone3d.Position = spawnValues.Position.Value;
-                if (spawnValues.Rotation.HasValue)
-                    clone3d.Quaternion = spawnValues.Rotation.Value;
+                parent = ResolveParent(msg, out valuesAreLocal);
+                // name, transform and active state before AddChild, so _EnterTree, _Ready and physics see the final values
+                ApplySpawnValuesBeforeEnterTree(identity, msg.SpawnValues, parent, valuesAreLocal, msg.NetId);
             }
-            else if (clone is Node2D clone2d)
+            catch
             {
-                if (spawnValues.Position2d.HasValue)
-                    clone2d.Position = spawnValues.Position2d.Value;
-                if (spawnValues.Rotation2d.HasValue)
-                    clone2d.Rotation = spawnValues.Rotation2d.Value;
+                clone.Free();
+                throw;
             }
 
+            // a readable fallback ("Name2") if the name still collides, instead of "@Class@123"
+            parent.AddChild(clone, forceReadableName: true);
             return identity;
         }
 
@@ -620,6 +798,21 @@ namespace Mirage
             {
                 spawnableObjects.Remove(sceneId);
                 if (logger.LogEnabled()) logger.Log($"[ClientObjectManager] Found scene object for netid:{msg.NetId}, sceneId:{sceneId:X}, obj:{foundSceneObject}");
+
+                // undo Mirage's own deactivation (an earlier unspawn), whatever SendActive says
+                if (foundSceneObject.DeactivatedByMirage)
+                    foundSceneObject.SetNetworkActive(true);
+
+                // A scene object is already in the tree: the server sends its world transform and never a parent. The name
+                // is not applied, so the object keeps the path it has in the scene.
+                var values = msg.SpawnValues;
+                var root = foundSceneObject.Root;
+                var parent = root.GetParent();
+                if (parent != null)
+                    SpawnTransform.Apply(root, values, parent, valuesAreLocalToParent: false);
+                if (values.SelfActive.HasValue)
+                    foundSceneObject.SetNetworkActive(values.SelfActive.Value);
+
                 return foundSceneObject;
             }
 
@@ -704,6 +897,10 @@ namespace Mirage
                 }
 
                 UnSpawn(localObject);
+            }
+            else if (RemoveWaiting(netId))
+            {
+                if (logger.LogEnabled()) logger.Log($"netId {netId} was destroyed while it was still waiting for its network parent");
             }
             else
             {

@@ -8,8 +8,15 @@ namespace Mirage
     {
         public bool SendPosition;
         public bool SendRotation;
+        /// <summary>
+        /// Off by default: Godot physics bodies don't support scaling, and 2D flips are usually done on a child.
+        /// When scale isn't sent, the client keeps the prefab's scale.
+        /// </summary>
+        public bool SendScale;
         public bool SendName;
         public SyncActiveOption SendActive;
+        /// <summary>How the server picks the network parent it sends. See <see cref="SpawnParentingMode"/>.</summary>
+        public SpawnParentingMode SendParent;
 
         public NetworkSpawnSettings(bool sendPosition, bool sendRotation, bool sendName, SyncActiveOption sendActive) : this()
         {
@@ -18,6 +25,17 @@ namespace Mirage
             SendName = sendName;
             SendActive = sendActive;
         }
+
+        public NetworkSpawnSettings(bool sendPosition, bool sendRotation, bool sendScale, bool sendName, SyncActiveOption sendActive, SpawnParentingMode sendParent) : this()
+        {
+            SendPosition = sendPosition;
+            SendRotation = sendRotation;
+            SendScale = sendScale;
+            SendName = sendName;
+            SendActive = sendActive;
+            SendParent = sendParent;
+        }
+
         public NetworkSpawnSettings(bool sendPosition, bool sendRotation) : this()
         {
             SendPosition = sendPosition;
@@ -27,26 +45,51 @@ namespace Mirage
         public static NetworkSpawnSettings Default => new NetworkSpawnSettings(
             sendPosition: true,
             sendRotation: true,
+            sendScale: false,
             sendName: false,
-            sendActive: SyncActiveOption.ForceEnable);
+            sendActive: SyncActiveOption.ForceEnable,
+            sendParent: SpawnParentingMode.Auto);
     }
 
 
     public enum SyncActiveOption
     {
         /// <summary>
-        /// Do nothing - leave the game object in its current state.
+        /// Do nothing - leave the object in its current state.
         /// </summary>
         DoNothing,
 
         /// <summary>
-        /// Synchronize the active state of the game object with the server's state.
+        /// Synchronize the active state of the object with the server's state.
+        /// <para>Active means visible (CanvasItem and Node3D roots) and ProcessMode not Disabled.</para>
         /// </summary>
         SyncWithServer,
 
         /// <summary>
-        /// Force-enable the game object, even if the server's version is disabled.
+        /// Force-enable the object, even if the server's version is disabled.
         /// </summary>
         ForceEnable,
+    }
+
+    /// <summary>
+    /// How the server decides whether a spawned object has a network parent.
+    /// </summary>
+    public enum SpawnParentingMode
+    {
+        /// <summary>
+        /// <see cref="NetworkIdentity.NetworkParent"/> if set, otherwise the nearest ancestor of Root that is the Root of a
+        /// spawned object. The default (it is 0, so a settings struct made with any constructor gets it).
+        /// </summary>
+        Auto = 0,
+
+        /// <summary>
+        /// No network parent. The client puts the object under its spawn parent at the server's global transform.
+        /// </summary>
+        None = 1,
+
+        /// <summary>
+        /// Only <see cref="NetworkIdentity.NetworkParent"/>.
+        /// </summary>
+        Manual = 2,
     }
 }

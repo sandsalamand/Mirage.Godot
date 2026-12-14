@@ -115,6 +115,91 @@ namespace Mirage
         public NetworkSpawnSettings SpawnSettings = NetworkSpawnSettings.Default;
 
         /// <summary>
+        /// Explicit network parent for spawning. <see cref="SpawnParentingMode.Manual"/> uses only this, and
+        /// <see cref="SpawnParentingMode.Auto"/> prefers it over the tree. See <see cref="FindNetworkParent"/>.
+        /// </summary>
+        [Export] public NetworkIdentity NetworkParent;
+
+        /// <summary>The ProcessMode Root had before <see cref="SetNetworkActive"/>(false), or null if Mirage hasn't deactivated it.</summary>
+        private ProcessModeEnum? _processModeBeforeDeactivate;
+
+        /// <summary>True if <see cref="SetNetworkActive"/>(false) deactivated Root and it has not been activated since.</summary>
+        public bool DeactivatedByMirage => _processModeBeforeDeactivate.HasValue;
+
+        /// <summary>
+        /// Godot's version of Unity's SetActive, for <see cref="Root"/>. Inactive means hidden (CanvasItem and Node3D roots)
+        /// and <see cref="ProcessModeEnum.Disabled"/>: hiding alone keeps a node processing, simulating physics and
+        /// reporting Area overlaps, while Disabled freezes it and takes its CollisionObjects out of physics (their
+        /// DisableMode defaults to Remove).
+        /// <para>
+        /// Deactivating remembers Root's ProcessMode, and activating restores it. Activating a root that Mirage didn't
+        /// deactivate only turns Disabled into Inherit.
+        /// </para>
+        /// </summary>
+        public void SetNetworkActive(bool active)
+        {
+            var root = Root;
+            if (active)
+            {
+                if (_processModeBeforeDeactivate.HasValue)
+                {
+                    root.ProcessMode = _processModeBeforeDeactivate.Value;
+                    _processModeBeforeDeactivate = null;
+                }
+                else if (root.ProcessMode == ProcessModeEnum.Disabled)
+                {
+                    root.ProcessMode = ProcessModeEnum.Inherit;
+                }
+                SpawnTransform.SetVisible(root, true);
+            }
+            else
+            {
+                if (!_processModeBeforeDeactivate.HasValue)
+                    _processModeBeforeDeactivate = root.ProcessMode;
+                root.ProcessMode = ProcessModeEnum.Disabled;
+                SpawnTransform.SetVisible(root, false);
+            }
+        }
+
+        /// <summary>
+        /// Server side: the network parent this object is spawned under, following <see cref="SpawnSettings"/>.
+        /// <list type="bullet">
+        /// <item><see cref="SpawnParentingMode.None"/>, or a scene object: none.</item>
+        /// <item><see cref="SpawnParentingMode.Manual"/>: <see cref="NetworkParent"/>.</item>
+        /// <item><see cref="SpawnParentingMode.Auto"/>: <see cref="NetworkParent"/> if set, otherwise the nearest ancestor of
+        /// <see cref="Root"/> that is the Root of an object spawned in the same world.</item>
+        /// </list>
+        /// Null if there is none, or it isn't spawned.
+        /// </summary>
+        internal NetworkIdentity FindNetworkParent()
+        {
+            var mode = SpawnSettings.SendParent;
+            if (mode == SpawnParentingMode.None || IsSceneObject)
+                return null;
+
+            var parent = NetworkParent;
+            if (parent != null && !IsInstanceValid(parent))
+                parent = null;
+
+            if (parent == null && mode == SpawnParentingMode.Auto && World != null)
+            {
+                for (var node = Root.GetParent(); node != null; node = node.GetParent())
+                {
+                    var found = FindOnRoot(node);
+                    if (found != null && found != this && found.IsSpawned && found.World == World)
+                    {
+                        parent = found;
+                        break;
+                    }
+                }
+            }
+
+            if (parent == null || parent == this || !parent.IsSpawned || parent.World != World)
+                return null;
+            return parent;
+        }
+
+        /// <summary>
         /// Returns true if running as a client and this object was spawned by a server.
         /// </summary>
         public bool IsClient => IsSpawned && Client != null && Client.Active;
@@ -1069,33 +1154,18 @@ namespace Mirage
             WatchRoot();
         }
 
+        /// <summary>
+        /// Sets the network state from a spawn message.
+        /// <para>
+        /// Name, transform, parent and active state are not applied here: ClientObjectManager applies them to a prefab
+        /// instance before it enters the tree, and to a scene object when it is found. In host mode this runs on the
+        /// server's own object, which must not be moved or renamed.
+        /// </para>
+        /// </summary>
         internal void SetClientValues(ClientObjectManager clientObjectManager, SpawnMessage msg)
         {
             // host: already prepared (and frozen) by SetServerValues
             PrepareBehavioursForSpawn();
-
-            var spawnValues = msg.SpawnValues;
-            if (Root is Node3D clone3d)
-            {
-                if (spawnValues.Position.HasValue)
-                    clone3d.Position = spawnValues.Position.Value;
-                if (spawnValues.Rotation.HasValue)
-                    clone3d.Quaternion = spawnValues.Rotation.Value;
-
-                if (spawnValues.SelfActive.HasValue)
-                    clone3d.Visible = spawnValues.SelfActive.Value;
-            }
-            else if (Root is Node2D clone2d)
-            {
-                if (spawnValues.Position2d.HasValue)
-                    clone2d.Position = spawnValues.Position2d.Value;
-                if (spawnValues.Rotation2d.HasValue)
-                    clone2d.Rotation = spawnValues.Rotation2d.Value;
-                if (spawnValues.SelfActive.HasValue)
-                    clone2d.Visible = spawnValues.SelfActive.Value;
-            }
-
-            if (!string.IsNullOrEmpty(spawnValues.Name)) Root.Name = spawnValues.Name;
 
             NetId = msg.NetId;
             HasAuthority = msg.IsOwner;

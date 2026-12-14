@@ -1,0 +1,173 @@
+using Godot;
+using Mirage.Logging;
+using Mirage.Messages;
+
+namespace Mirage
+{
+    /// <summary>
+    /// Moves spawn transforms between the server's tree and the client's tree.
+    /// <para>
+    /// The client-side helpers work on a root that is not in the tree yet, so the values are applied before
+    /// <c>AddChild</c>, and <c>_EnterTree</c>, <c>_Ready</c> and physics registration see the final transform.
+    /// </para>
+    /// <para>
+    /// They never set <c>Global*</c> on a node outside the tree (checked in Godot 4.5.1):
+    /// <list type="bullet">
+    /// <item>Node2D: <c>GlobalPosition</c> outside the tree is relative to the top of the detached subtree, so on a fresh
+    /// instance it just sets <c>Position</c>. That is only right if the future parent sits at the origin.</item>
+    /// <item>Node3D: reading <c>GlobalTransform</c> outside the tree logs an error and returns identity, and setting
+    /// <c>GlobalPosition</c> on a child of a detached parent gives the wrong local value.</item>
+    /// </list>
+    /// Instead they compute the local transform from the future parent's global transform and set that.
+    /// </para>
+    /// </summary>
+    public static class SpawnTransform
+    {
+        private static readonly ILogger logger = LogFactory.GetLogger(typeof(SpawnTransform));
+
+        /// <summary>
+        /// The frame a 2D child of <paramref name="parent"/> is expressed in: the parent's global transform, or identity
+        /// when the parent is not a CanvasItem (a plain Node breaks the 2D transform chain) or the child is top-level.
+        /// </summary>
+        public static Transform2D ParentFrame2D(Node parent, Node2D child = null)
+        {
+            if (child != null && child.TopLevel)
+                return Transform2D.Identity;
+            return parent is CanvasItem canvasItem ? canvasItem.GetGlobalTransform() : Transform2D.Identity;
+        }
+
+        /// <summary>
+        /// The frame a 3D child of <paramref name="parent"/> is expressed in: the parent's global transform, or identity
+        /// when the parent is not a Node3D or the child is top-level.
+        /// </summary>
+        public static Transform3D ParentFrame3D(Node parent, Node3D child = null)
+        {
+            if (child != null && child.TopLevel)
+                return Transform3D.Identity;
+            if (parent is not Node3D node3d)
+                return Transform3D.Identity;
+            if (!node3d.IsInsideTree())
+            {
+                logger.LogWarning($"'{node3d.Name}' is not inside the tree, so its global transform is unknown. Using its local transform.");
+                return node3d.Transform;
+            }
+            return node3d.GlobalTransform;
+        }
+
+        /// <summary>
+        /// Server side: writes <paramref name="root"/>'s transform into <paramref name="values"/>.
+        /// </summary>
+        /// <param name="attach">The node the client will attach the root under (network parent case), or null for world space.</param>
+        internal static void Capture(Node root, Node attach, NetworkSpawnSettings settings, ref SpawnValues values)
+        {
+            if (!settings.SendPosition && !settings.SendRotation && !settings.SendScale)
+                return;
+
+            if (root is Node2D node2d)
+            {
+                Transform2D transform;
+                if (attach != null && node2d.GetParent() == attach && !node2d.TopLevel)
+                {
+                    // exact, no round trip through the global transform
+                    transform = node2d.Transform;
+                }
+                else
+                {
+                    if (!node2d.IsInsideTree())
+                        logger.LogWarning($"Spawning '{node2d.Name}' while it is outside the tree. Its global transform is relative to its detached parent.");
+                    var global = node2d.GlobalTransform;
+                    transform = attach != null ? ParentFrame2D(attach).AffineInverse() * global : global;
+                }
+
+                if (settings.SendPosition) values.Position2d = transform.Origin;
+                if (settings.SendRotation) values.Rotation2d = transform.Rotation;
+                if (settings.SendScale) values.Scale2d = transform.Scale;
+            }
+            else if (root is Node3D node3d)
+            {
+                Transform3D transform;
+                if (attach != null && node3d.GetParent() == attach && !node3d.TopLevel)
+                {
+                    transform = node3d.Transform;
+                }
+                else if (!node3d.IsInsideTree())
+                {
+                    logger.LogWarning($"Spawning '{node3d.Name}' while it is outside the tree. Sending its local transform.");
+                    transform = node3d.Transform;
+                }
+                else
+                {
+                    var global = node3d.GlobalTransform;
+                    transform = attach != null ? ParentFrame3D(attach).AffineInverse() * global : global;
+                }
+
+                if (settings.SendPosition) values.Position = transform.Origin;
+                if (settings.SendRotation) values.Rotation = transform.Basis.GetRotationQuaternion();
+                if (settings.SendScale) values.Scale = transform.Basis.Scale;
+            }
+        }
+
+        /// <summary>
+        /// Client side: sets <paramref name="root"/>'s local transform so that it ends up where <paramref name="values"/>
+        /// says. Works whether or not the root is inside the tree yet. Components that were not sent keep the root's
+        /// current values, expressed in the same space.
+        /// </summary>
+        /// <param name="parent">The node the root is, or will be, a child of.</param>
+        /// <param name="valuesAreLocalToParent">True if the values are already in <paramref name="parent"/>'s space (network parent case).</param>
+        public static void Apply(Node root, in SpawnValues values, Node parent, bool valuesAreLocalToParent)
+        {
+            if (root is Node2D node2d)
+            {
+                if (!values.Position2d.HasValue && !values.Rotation2d.HasValue && !values.Scale2d.HasValue)
+                    return;
+
+                var frame = valuesAreLocalToParent ? Transform2D.Identity : ParentFrame2D(parent, node2d);
+                // the root's current transform in the values' space, for the components that were not sent
+                var current = frame * node2d.Transform;
+                var wanted = new Transform2D(
+                    values.Rotation2d ?? current.Rotation,
+                    values.Scale2d ?? current.Scale,
+                    current.Skew,
+                    values.Position2d ?? current.Origin);
+
+                node2d.Transform = valuesAreLocalToParent ? wanted : frame.AffineInverse() * wanted;
+            }
+            else if (root is Node3D node3d)
+            {
+                if (!values.Position.HasValue && !values.Rotation.HasValue && !values.Scale.HasValue)
+                    return;
+
+                var frame = valuesAreLocalToParent ? Transform3D.Identity : ParentFrame3D(parent, node3d);
+                var current = frame * node3d.Transform;
+                var rotation = values.Rotation ?? current.Basis.GetRotationQuaternion();
+                var scale = values.Scale ?? current.Basis.Scale;
+                var wanted = new Transform3D(new Basis(rotation) * Basis.FromScale(scale), values.Position ?? current.Origin);
+
+                node3d.Transform = valuesAreLocalToParent ? wanted : frame.AffineInverse() * wanted;
+            }
+        }
+
+        /// <summary>
+        /// Active means visible (for CanvasItem and Node3D roots) and not <see cref="Node.ProcessModeEnum.Disabled"/>.
+        /// </summary>
+        public static bool IsActive(Node root)
+        {
+            if (root.ProcessMode == Node.ProcessModeEnum.Disabled)
+                return false;
+            return root switch
+            {
+                CanvasItem canvasItem => canvasItem.Visible,
+                Node3D node3d => node3d.Visible,
+                _ => true,
+            };
+        }
+
+        internal static void SetVisible(Node root, bool visible)
+        {
+            if (root is CanvasItem canvasItem)
+                canvasItem.Visible = visible;
+            else if (root is Node3D node3d)
+                node3d.Visible = visible;
+        }
+    }
+}

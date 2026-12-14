@@ -354,6 +354,43 @@ namespace Mirage
         }
 
         /// <summary>
+        /// Instantiates <paramref name="prefab"/>, lets <paramref name="configure"/> set it up while it is still outside
+        /// the tree (transform, name, fields), adds it under <paramref name="parent"/>, then spawns it.
+        /// <para>
+        /// So _EnterTree, _Ready and physics registration see the final values on the server too. To place it by
+        /// global transform, use the Spawn2D/Spawn3D extensions, or <see cref="SpawnTransform.ParentFrame2D"/>.
+        /// </para>
+        /// </summary>
+        /// <returns>The identity of the new object.</returns>
+        /// <exception cref="SpawnObjectException">The prefab's top node is not the Root of a NetworkIdentity.</exception>
+        public NetworkIdentity Spawn(PackedScene prefab, Node parent, Action<Node> configure = null, NetworkPlayer owner = null)
+        {
+            if (prefab == null) throw new ArgumentNullException(nameof(prefab));
+            if (parent == null) throw new ArgumentNullException(nameof(parent));
+
+            var clone = prefab.Instantiate();
+            NetworkIdentity identity;
+            try
+            {
+                // the same rule as every spawn path: the identity whose Root is the prefab's top node
+                identity = NetworkIdentity.GetFromPrefabInstance(clone, prefab.ResourcePath);
+                configure?.Invoke(clone);
+            }
+            catch
+            {
+                clone.Free();
+                throw;
+            }
+
+            // a readable "Name2" on a name collision instead of "@Class@123": the root's name is what clients show
+            parent.AddChild(clone, forceReadableName: true);
+
+            identity.PrefabHash = PrefabHashHelper.GetPrefabHash(prefab);
+            Spawn(identity, owner);
+            return identity;
+        }
+
+        /// <summary>
         /// Spawns the <paramref name="identity"/> and keeping owner as <see cref="NetworkIdentity.OwnerPlayer"/>
         /// </summary>
         public void Spawn(NetworkIdentity identity, NetworkPlayer owner)
@@ -371,6 +408,9 @@ namespace Mirage
             {
                 throw new InvalidOperationException("NetworkServer is not active. Cannot spawn objects without an active server.");
             }
+
+            if (!identity.IsSpawned && !identity.Root.IsInsideTree())
+                logger.LogWarning($"Spawning '{identity.Root.Name}' while it is outside the tree. Add it to the tree first: clients get its transform relative to its detached parent, and its _Ready runs after OnStartServer.");
 
             identity.SetServerValues(_server, this);
 
@@ -420,53 +460,65 @@ namespace Mirage
                     Payload = payload,
                 };
 
-                msg.SpawnValues = CreateSpawnValues(identity);
+                msg.SpawnValues = CreateSpawnValues(identity, player);
 
                 player.Send(msg);
             }
         }
 
-        private SpawnValues CreateSpawnValues(NetworkIdentity identity)
+        /// <summary>
+        /// The values the client applies to the object's root. Values are nullable: only what the identity's
+        /// <see cref="NetworkIdentity.SpawnSettings"/> asks for is sent.
+        /// <para>
+        /// The transform is in world space, unless the object has a network parent that <paramref name="player"/> already
+        /// has: then it is local to the node the object hangs under (the parent's root, or a node under it named by
+        /// <see cref="SpawnValues.ParentPath"/>). <see cref="SpawnVisibleObjects(NetworkPlayer, bool, HashSet{NetworkIdentity})"/>
+        /// sends parents before their children, so a player that sees both always gets the link.
+        /// </para>
+        /// </summary>
+        private SpawnValues CreateSpawnValues(NetworkIdentity identity, NetworkPlayer player)
         {
             var settings = identity.SpawnSettings;
             SpawnValues values = default;
-
             var root = identity.Root;
-            // the client applies the name to Root (NetworkIdentity.SetClientValues), so send Root's name.
-            // Sending the identity's own name renamed every client root after its identity node in the leaf layout.
-            if (settings.SendName) values.Name = root.Name;
-            if (root is Node3D root3d)
-            {
-                // values in msg are nullable, so by default they are null
-                // only set those values if the identity's settings say to send them
-                if (settings.SendPosition) values.Position = root3d.Position;
-                if (settings.SendRotation) values.Rotation = root3d.Quaternion;
-                switch (settings.SendActive)
-                {
-                    case SyncActiveOption.SyncWithServer:
-                        values.SelfActive = root3d.Visible;
-                        break;
-                    case SyncActiveOption.ForceEnable:
-                        values.SelfActive = true;
-                        break;
-                }
 
-            }
-            else if (root is Node2D root2d)
+            // Root's name, because the client applies it to Root. Engine-generated names ("@Class@123") are not sent:
+            // they mean nothing on another peer, and Godot would turn the '@' into '_'.
+            if (settings.SendName && !root.Name.ToString().StartsWith('@'))
+                values.Name = root.Name;
+
+            Node attach = null;
+            var parentIdentity = identity.FindNetworkParent();
+            if (parentIdentity != null && player.ContainsInVisList(parentIdentity))
             {
-                // values in msg are nullable, so by default they are null
-                // only set those values if the identity's settings say to send them
-                if (settings.SendPosition) values.Position2d = root2d.Position;
-                if (settings.SendRotation) values.Rotation2d = root2d.Rotation;
-                switch (settings.SendActive)
+                var parentRoot = parentIdentity.Root;
+                var directParent = root.GetParent();
+                values.ParentNetId = parentIdentity.NetId;
+                if (directParent != null && directParent != parentRoot && parentRoot.IsAncestorOf(directParent))
                 {
-                    case SyncActiveOption.SyncWithServer:
-                        values.SelfActive = root2d.Visible;
-                        break;
-                    case SyncActiveOption.ForceEnable:
-                        values.SelfActive = true;
-                        break;
+                    attach = directParent;
+                    values.ParentPath = parentRoot.GetPathTo(directParent).ToString();
                 }
+                else
+                {
+                    attach = parentRoot;
+                }
+            }
+            else if (parentIdentity != null && logger.LogEnabled())
+            {
+                logger.Log($"{identity} has network parent {parentIdentity}, which {player} doesn't have: sending its world transform instead");
+            }
+
+            SpawnTransform.Capture(root, attach, settings, ref values);
+
+            switch (settings.SendActive)
+            {
+                case SyncActiveOption.SyncWithServer:
+                    values.SelfActive = SpawnTransform.IsActive(root);
+                    break;
+                case SyncActiveOption.ForceEnable:
+                    values.SelfActive = true;
+                    break;
             }
 
             return values;
@@ -662,7 +714,14 @@ namespace Mirage
 
             // add connection to each nearby NetworkIdentity's observers, which
             // internally sends a spawn message for each one to the connection.
+            // Parents go before their children, so the client can attach a child when it arrives. World order is
+            // insertion order, and a child can have been spawned before its parent.
+            var order = new List<NetworkIdentity>(_server.World.SpawnedIdentities.Count);
+            var visited = new HashSet<NetworkIdentity>();
             foreach (var identity in _server.World.SpawnedIdentities)
+                AddParentsFirst(identity, order, visited);
+
+            foreach (var identity in order)
             {
                 // allow for skips so that addChatacter doesn't send 2 spawn message for existing object
                 if (skip != null && skip.Contains(identity))
@@ -676,6 +735,17 @@ namespace Mirage
                     identity.AddObserver(player);
                 }
             }
+        }
+
+        private static void AddParentsFirst(NetworkIdentity identity, List<NetworkIdentity> order, HashSet<NetworkIdentity> visited)
+        {
+            if (!visited.Add(identity))
+                return;
+            // Root is a native call
+            var parent = IsInstanceValid(identity) ? identity.FindNetworkParent() : null;
+            if (parent != null)
+                AddParentsFirst(parent, order, visited);
+            order.Add(identity);
         }
 
         private sealed class NetworkIdentityComparer : IComparer<NetworkIdentity>
