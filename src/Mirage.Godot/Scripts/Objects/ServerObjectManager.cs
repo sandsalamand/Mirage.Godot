@@ -493,9 +493,10 @@ namespace Mirage
         /// <see cref="NetworkIdentity.SpawnSettings"/> asks for is sent.
         /// <para>
         /// The transform is in world space, unless the object has a network parent that <paramref name="player"/> already
-        /// has: then it is local to the node the object hangs under (the parent's root, or a node under it named by
-        /// <see cref="SpawnValues.ParentPath"/>). <see cref="SpawnVisibleObjects(NetworkPlayer, bool, HashSet{NetworkIdentity})"/>
-        /// sends parents before their children, so a player that sees both always gets the link.
+        /// has: then it is local to the parent's root, also when the object hangs under a node below that root (named by
+        /// <see cref="SpawnValues.ParentPath"/>), so a client whose copy lacks that node can still place it.
+        /// <see cref="SpawnVisibleObjects(NetworkPlayer, bool, HashSet{NetworkIdentity})"/> sends parents before their
+        /// children, so a player that sees both always gets the link.
         /// </para>
         /// </summary>
         private SpawnValues CreateSpawnValues(NetworkIdentity identity, NetworkPlayer player)
@@ -509,29 +510,24 @@ namespace Mirage
             if (settings.SendName && !root.Name.ToString().StartsWith('@'))
                 values.Name = root.Name;
 
-            Node attach = null;
+            // the node the transform is relative to: the network parent's root, or null for world space
+            Node frame = null;
             var parentIdentity = identity.FindNetworkParent();
             if (parentIdentity != null && player.ContainsInVisList(parentIdentity))
             {
                 var parentRoot = parentIdentity.Root;
                 var directParent = root.GetParent();
                 values.ParentNetId = parentIdentity.NetId;
+                frame = parentRoot;
                 if (directParent != null && directParent != parentRoot && parentRoot.IsAncestorOf(directParent))
-                {
-                    attach = directParent;
                     values.ParentPath = parentRoot.GetPathTo(directParent).ToString();
-                }
-                else
-                {
-                    attach = parentRoot;
-                }
             }
             else if (parentIdentity != null && logger.LogEnabled())
             {
                 logger.Log($"{identity} has network parent {parentIdentity}, which {player} doesn't have: sending its world transform instead");
             }
 
-            SpawnTransform.Capture(root, attach, settings, ref values);
+            SpawnTransform.Capture(root, frame, settings, ref values);
 
             // visibility and processing separately: a root can be hidden and still process (a dead player waiting to respawn)
             switch (settings.SendActive)

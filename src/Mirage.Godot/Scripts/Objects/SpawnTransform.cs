@@ -57,8 +57,11 @@ namespace Mirage
         /// <summary>
         /// Server side: writes <paramref name="root"/>'s transform into <paramref name="values"/>.
         /// </summary>
-        /// <param name="attach">The node the client will attach the root under (network parent case), or null for world space.</param>
-        internal static void Capture(Node root, Node attach, NetworkSpawnSettings settings, ref SpawnValues values)
+        /// <param name="frame">
+        /// The node the values are relative to: the network parent's root (the client may attach the object under a node
+        /// below it, <see cref="SpawnValues.ParentPath"/>), or null for world space.
+        /// </param>
+        internal static void Capture(Node root, Node frame, NetworkSpawnSettings settings, ref SpawnValues values)
         {
             if (!settings.SendPosition && !settings.SendRotation && !settings.SendScale)
                 return;
@@ -66,7 +69,7 @@ namespace Mirage
             if (root is Node2D node2d)
             {
                 Transform2D transform;
-                if (attach != null && node2d.GetParent() == attach && !node2d.TopLevel)
+                if (frame != null && node2d.GetParent() == frame && !node2d.TopLevel)
                 {
                     // exact, no round trip through the global transform
                     transform = node2d.Transform;
@@ -76,7 +79,7 @@ namespace Mirage
                     if (!node2d.IsInsideTree())
                         logger.LogWarning($"Spawning '{node2d.Name}' while it is outside the tree. Its global transform is relative to its detached parent.");
                     var global = node2d.GlobalTransform;
-                    transform = attach != null ? ParentFrame2D(attach).AffineInverse() * global : global;
+                    transform = frame != null ? ParentFrame2D(frame).AffineInverse() * global : global;
                 }
 
                 if (settings.SendPosition) values.Position2d = transform.Origin;
@@ -86,7 +89,7 @@ namespace Mirage
             else if (root is Node3D node3d)
             {
                 Transform3D transform;
-                if (attach != null && node3d.GetParent() == attach && !node3d.TopLevel)
+                if (frame != null && node3d.GetParent() == frame && !node3d.TopLevel)
                 {
                     transform = node3d.Transform;
                 }
@@ -98,7 +101,7 @@ namespace Mirage
                 else
                 {
                     var global = node3d.GlobalTransform;
-                    transform = attach != null ? ParentFrame3D(attach).AffineInverse() * global : global;
+                    transform = frame != null ? ParentFrame3D(frame).AffineInverse() * global : global;
                 }
 
                 if (settings.SendPosition) values.Position = transform.Origin;
@@ -109,41 +112,51 @@ namespace Mirage
 
         /// <summary>
         /// Client side: sets <paramref name="root"/>'s local transform so that it ends up where <paramref name="values"/>
-        /// says. Works whether or not the root is inside the tree yet. Components that were not sent keep the root's
-        /// current values, expressed in the same space.
+        /// says. Works whether or not the root is inside the tree yet (<paramref name="parent"/> and
+        /// <paramref name="valuesFrame"/> must be). Components that were not sent keep the root's current values, expressed
+        /// in the same space. A top-level root's transform is global, whatever its parent.
         /// </summary>
         /// <param name="parent">The node the root is, or will be, a child of.</param>
-        /// <param name="valuesAreLocalToParent">True if the values are already in <paramref name="parent"/>'s space (network parent case).</param>
-        public static void Apply(Node root, in SpawnValues values, Node parent, bool valuesAreLocalToParent)
+        /// <param name="valuesFrame">
+        /// The node the values are relative to: the network parent's root (which is <paramref name="parent"/>, or an ancestor
+        /// of it when the server sent a <see cref="SpawnValues.ParentPath"/>), or null when the values are in world space.
+        /// </param>
+        public static void Apply(Node root, in SpawnValues values, Node parent, Node valuesFrame)
         {
             if (root is Node2D node2d)
             {
                 if (!values.Position2d.HasValue && !values.Rotation2d.HasValue && !values.Scale2d.HasValue)
                     return;
 
-                var frame = valuesAreLocalToParent ? Transform2D.Identity : ParentFrame2D(parent, node2d);
+                // already in the root's own space: exact, no round trip through global transforms
+                var exact = valuesFrame != null && valuesFrame == parent && !node2d.TopLevel;
+                // the space the root's Transform is in (identity when top-level), and the space the values are in
+                var nodeFrame = exact ? Transform2D.Identity : ParentFrame2D(parent, node2d);
+                var valueFrame = exact || valuesFrame == null ? Transform2D.Identity : ParentFrame2D(valuesFrame);
                 // the root's current transform in the values' space, for the components that were not sent
-                var current = frame * node2d.Transform;
+                var current = exact ? node2d.Transform : valueFrame.AffineInverse() * nodeFrame * node2d.Transform;
                 var wanted = new Transform2D(
                     values.Rotation2d ?? current.Rotation,
                     values.Scale2d ?? current.Scale,
                     current.Skew,
                     values.Position2d ?? current.Origin);
 
-                node2d.Transform = valuesAreLocalToParent ? wanted : frame.AffineInverse() * wanted;
+                node2d.Transform = exact ? wanted : nodeFrame.AffineInverse() * valueFrame * wanted;
             }
             else if (root is Node3D node3d)
             {
                 if (!values.Position.HasValue && !values.Rotation.HasValue && !values.Scale.HasValue)
                     return;
 
-                var frame = valuesAreLocalToParent ? Transform3D.Identity : ParentFrame3D(parent, node3d);
-                var current = frame * node3d.Transform;
+                var exact = valuesFrame != null && valuesFrame == parent && !node3d.TopLevel;
+                var nodeFrame = exact ? Transform3D.Identity : ParentFrame3D(parent, node3d);
+                var valueFrame = exact || valuesFrame == null ? Transform3D.Identity : ParentFrame3D(valuesFrame);
+                var current = exact ? node3d.Transform : valueFrame.AffineInverse() * nodeFrame * node3d.Transform;
                 var rotation = values.Rotation ?? current.Basis.GetRotationQuaternion();
                 var scale = values.Scale ?? current.Basis.Scale;
                 var wanted = new Transform3D(new Basis(rotation) * Basis.FromScale(scale), values.Position ?? current.Origin);
 
-                node3d.Transform = valuesAreLocalToParent ? wanted : frame.AffineInverse() * wanted;
+                node3d.Transform = exact ? wanted : nodeFrame.AffineInverse() * valueFrame * wanted;
             }
         }
 

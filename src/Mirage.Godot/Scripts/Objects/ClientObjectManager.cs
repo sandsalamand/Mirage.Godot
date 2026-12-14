@@ -802,8 +802,11 @@ namespace Mirage
         /// under it) if the message has one, otherwise <see cref="GetSpawnParent"/>.
         /// <para>Public so custom spawn handlers can follow the same rules.</para>
         /// </summary>
-        /// <param name="valuesAreLocalToParent">True if the message's transform is already in the returned node's local space.</param>
-        public Node ResolveParent(in SpawnMessage msg, out bool valuesAreLocalToParent)
+        /// <param name="valuesFrame">
+        /// The node the message's transform is relative to, for <see cref="ApplySpawnValuesBeforeEnterTree"/>: the network
+        /// parent's root, or null when the transform is in world space.
+        /// </param>
+        public Node ResolveParent(in SpawnMessage msg, out Node valuesFrame)
         {
             var values = msg.SpawnValues;
             if (values.ParentNetId is uint parentNetId && _client.World.TryGetIdentity(parentNetId, out var parentIdentity) && IsInstanceValid(parentIdentity))
@@ -815,15 +818,16 @@ namespace Mirage
                     attach = parentRoot.GetNodeOrNull(values.ParentPath);
                     if (attach == null)
                     {
-                        logger.LogWarning($"Spawn netId:{msg.NetId}: '{values.ParentPath}' not found under '{parentRoot.Name}'. Attaching to '{parentRoot.Name}' itself.");
+                        // the transform is relative to the parent root, so it still lands where the server has it relative to the root
+                        logger.LogWarning($"Spawn netId:{msg.NetId}: '{values.ParentPath}' not found under '{parentRoot.Name}'. Attaching to '{parentRoot.Name}' itself, at the same place relative to it.");
                         attach = parentRoot;
                     }
                 }
-                valuesAreLocalToParent = true;
+                valuesFrame = parentRoot;
                 return attach;
             }
 
-            valuesAreLocalToParent = false;
+            valuesFrame = null;
             return GetSpawnParent(msg);
         }
 
@@ -852,11 +856,12 @@ namespace Mirage
         /// not in the tree yet, for the parent it is about to be added to. Custom spawn handlers can call this before their
         /// own AddChild.
         /// </summary>
-        public static void ApplySpawnValuesBeforeEnterTree(NetworkIdentity identity, in SpawnValues values, Node parent, bool valuesAreLocalToParent, uint netId = 0)
+        /// <param name="valuesFrame">The node the transform is relative to (see <see cref="ResolveParent"/>), or null for world space.</param>
+        public static void ApplySpawnValuesBeforeEnterTree(NetworkIdentity identity, in SpawnValues values, Node parent, Node valuesFrame, uint netId = 0)
         {
             var root = identity.Root;
             root.Name = ResolveSpawnName(parent, values.Name, root.Name, netId);
-            SpawnTransform.Apply(root, values, parent, valuesAreLocalToParent);
+            SpawnTransform.Apply(root, values, parent, valuesFrame);
             identity.SetNetworkActiveState(values.Visible, values.Processing);
         }
 
@@ -894,15 +899,15 @@ namespace Mirage
             if (values.ParentNetId.HasValue)
             {
                 // only valid while it is still attached where the server says
-                var attach = ResolveParent(msg, out var local);
-                if (local && attach == parent)
-                    SpawnTransform.Apply(root, values, parent, true);
+                var attach = ResolveParent(msg, out var frame);
+                if (frame != null && attach == parent)
+                    SpawnTransform.Apply(root, values, parent, frame);
                 else if (logger.LogEnabled())
                     logger.Log($"{identity} is not under its network parent {values.ParentNetId} on this client: keeping its transform");
             }
             else
             {
-                SpawnTransform.Apply(root, values, parent, false);
+                SpawnTransform.Apply(root, values, parent, null);
             }
 
             ApplyActiveValues(identity, values);
@@ -1021,12 +1026,11 @@ namespace Mirage
             }
 
             Node parent;
-            bool valuesAreLocal;
             try
             {
-                parent = ResolveParent(msg, out valuesAreLocal);
+                parent = ResolveParent(msg, out var valuesFrame);
                 // name, transform and active state before AddChild, so _EnterTree, _Ready and physics see the final values
-                ApplySpawnValuesBeforeEnterTree(identity, msg.SpawnValues, parent, valuesAreLocal, msg.NetId);
+                ApplySpawnValuesBeforeEnterTree(identity, msg.SpawnValues, parent, valuesFrame, msg.NetId);
             }
             catch
             {
@@ -1058,7 +1062,7 @@ namespace Mirage
                 var root = foundSceneObject.Root;
                 var parent = root.GetParent();
                 if (parent != null)
-                    SpawnTransform.Apply(root, values, parent, valuesAreLocalToParent: false);
+                    SpawnTransform.Apply(root, values, parent, valuesFrame: null);
                 ApplyActiveValues(foundSceneObject, values);
 
                 return foundSceneObject;

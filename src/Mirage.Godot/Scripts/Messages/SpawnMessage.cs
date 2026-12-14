@@ -25,13 +25,15 @@ namespace Mirage.Messages
     /// Values the client applies to the spawned object's root. For a prefab they are applied before the root enters the
     /// tree, so _EnterTree, _Ready and physics see them.
     /// <para>
-    /// The transform is relative to the "attach node":
+    /// The transform is:
     /// <list type="bullet">
     /// <item>no <see cref="ParentNetId"/>: world space, the root's global transform on the server. The client converts it
     /// into the local space of whatever spawn parent it picks, so the two peers' parents don't have to match.</item>
-    /// <item><see cref="ParentNetId"/> set: the local space of the node at <see cref="ParentPath"/> under the parent
-    /// identity's root (the parent root itself when <see cref="ParentPath"/> is empty).</item>
+    /// <item><see cref="ParentNetId"/> set: the local space of the parent identity's root. The client attaches the object
+    /// under the node at <see cref="ParentPath"/> below that root (the root itself when it is empty, or when the client's
+    /// copy has no such node) and converts the transform into that node's space.</item>
     /// </list>
+    /// A top-level root's transform is global on both peers, so the client converts the values to global.
     /// </para>
     /// <para>Each value is optional and costs one bit when it is not sent.</para>
     /// </summary>
@@ -57,7 +59,7 @@ namespace Mirage.Messages
         public bool? Processing;
         /// <summary>NetId of the network parent. Only set if the receiving client already has that parent.</summary>
         public uint? ParentNetId;
-        /// <summary>Path from the parent identity's root to the node to attach under. Empty means the parent root itself.</summary>
+        /// <summary>Path from the parent identity's root to the node to attach under. Empty means the parent root itself. The transform stays relative to the parent root.</summary>
         public string ParentPath;
 
         [ThreadStatic]
