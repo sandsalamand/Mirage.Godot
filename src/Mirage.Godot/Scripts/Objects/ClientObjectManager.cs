@@ -63,6 +63,18 @@ namespace Mirage
         [Export] public PackedScene[] PackedScenes;
 
         /// <summary>
+        /// On a remote client, deactivate scene objects (hidden and ProcessMode Disabled, see
+        /// <see cref="NetworkIdentity.SetNetworkActive"/>) until the server spawns them, like Unity Mirage does. Without
+        /// it they run their own logic on the client before the server's state arrives, and one the server destroyed
+        /// before this client joined stays alive here.
+        /// <para>
+        /// Off by default: a scene object the server never spawns stays disabled, so only turn it on when scene ids are
+        /// known to match (for example with a scene manifest check in the scene-ready handshake). Never applies to the host.
+        /// </para>
+        /// </summary>
+        [Export] public bool DeactivateSceneObjectsUntilSpawned;
+
+        /// <summary>
         /// This is a dictionary of the prefabs and deligates that are registered on the client with ClientScene.RegisterPrefab().
         /// <para>The key to the dictionary is the prefab asset Id.</para>
         /// </summary>
@@ -171,9 +183,14 @@ namespace Mirage
             spawnableObjects.Clear();
             var sceneObjects = this.GetAllNetworkIdentities().Where(ConsiderForSpawning);
 
+            // the host's objects are the server's, which spawned and activated them
+            var deactivate = DeactivateSceneObjectsUntilSpawned && _client != null && !_client.IsLocalClient;
+
             foreach (var obj in sceneObjects)
             {
                 spawnableObjects.Add(obj.SceneId.Value, obj);
+                if (deactivate)
+                    obj.SetNetworkActive(false);
             }
         }
 
