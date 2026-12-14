@@ -353,7 +353,7 @@ namespace Mirage
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TimeToSync(float time)
         {
-            return time >= _nextSyncTime;
+            return SyncSettings.IsTimeToSync(time, _nextSyncTime, SyncSettings.Interval);
         }
 
         /// <summary>
