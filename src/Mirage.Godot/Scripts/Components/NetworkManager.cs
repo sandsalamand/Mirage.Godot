@@ -53,18 +53,8 @@ namespace Mirage
                 Client.Disconnect();
         }
 
-        // Called every frame. 'delta' is the elapsed time since the previous frame.
-        public override void _Process(double delta)
-        {
-            if (Server.Active)
-                Server.UpdateReceive();
-            if (Client.Active)
-                Client.UpdateReceive();
-
-            if (Server.Active)
-                Server.UpdateSent();
-            if (Client.Active)
-                Client.UpdateSent();
-        }
+        // NetworkManager intentionally has no _Process. NetworkServer and NetworkClient update themselves each
+        // frame (frame time, then receive, then send) unless their ManualUpdate is set. Calling their updates here
+        // as well ran every update twice per frame, the first time with the previous frame's time, and ignored ManualUpdate.
     }
 }
