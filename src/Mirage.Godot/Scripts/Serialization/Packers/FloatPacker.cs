@@ -126,14 +126,17 @@ namespace Mirage.Serialization
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public uint PackNoClamp(float value)
         {
-            return (uint)Math.Round(value * _multiplier_pack) & _mask;
+            // cast via long: since .NET 9, double -> uint conversion saturates, so every negative value would pack as 0.
+            // Going through long keeps the two's complement bits that the mask (and Unpack's sign handling) expect.
+            return (uint)(long)Math.Round(value * _multiplier_pack) & _mask;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void PackNoClamp(NetworkWriter writer, float value)
         {
             // dont need to mask value here because the Write function will mask it
-            writer.Write((uint)Math.Round(value * _multiplier_pack), _bitCount);
+            // cast via long, see PackNoClamp(float) above
+            writer.Write((uint)(long)Math.Round(value * _multiplier_pack), _bitCount);
         }
 
 
