@@ -40,7 +40,12 @@ namespace Mirage
                 if (_identity == null)
                 {
                     if (logger.LogEnabled()) logger.Log($"Finding NetworkIdentity for {Name}");
-                    _identity = NodeHelper.GetNetworkIdentity(this);
+
+                    // HOMUNCULUS(identity-layout): the NetworkIdentity must be the direct parent of every NetworkBehaviour.
+                    // Upstream uses NodeHelper.GetNetworkIdentity(this), an ancestor and sibling search.
+                    _identity = GetParent() as NetworkIdentity;
+                    if (_identity == null)
+                        throw new InvalidOperationException($"NetworkBehaviour '{Name}' must be a direct child of a NetworkIdentity, but its parent is '{GetParent()?.Name}'");
                 }
                 return _identity;
             }
