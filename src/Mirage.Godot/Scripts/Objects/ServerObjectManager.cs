@@ -431,9 +431,10 @@ namespace Mirage
             var settings = identity.SpawnSettings;
             SpawnValues values = default;
 
-            if (settings.SendName) values.Name = identity.Name;
-
             var root = identity.Root;
+            // the client applies the name to Root (NetworkIdentity.SetClientValues), so send Root's name.
+            // Sending the identity's own name renamed every client root after its identity node in the leaf layout.
+            if (settings.SendName) values.Name = root.Name;
             if (root is Node3D root3d)
             {
                 // values in msg are nullable, so by default they are null

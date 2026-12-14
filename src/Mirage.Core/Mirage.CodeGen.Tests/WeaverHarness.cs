@@ -397,8 +397,8 @@ namespace Mirage.CodeGen.Tests
 
         /// <summary>
         /// Creates an object without running its constructor (Godot constructors need the engine).
-        /// For NetworkBehaviours, gives it an unspawned NetworkIdentity so guards/hooks can query state,
-        /// and optionally a NetworkNodeSyncVars (as if spawned) so dirty bits can be read.
+        /// For network nodes, pushes an unspawned NetworkIdentity into the node's NetworkNodeState (as the identity does at
+        /// spawn) so guards/hooks can query state, and optionally a NetworkNodeSyncVars (as if spawned) so dirty bits can be read.
         /// </summary>
         public object New(string fullName, bool withIdentity = true, bool withSyncVars = false)
         {
@@ -406,23 +406,26 @@ namespace Mirage.CodeGen.Tests
             var obj = RuntimeHelpers.GetUninitializedObject(type);
             GC.SuppressFinalize(obj);
 
-            var networkBehaviour = Type("Mirage.NetworkBehaviour");
-            if (networkBehaviour.IsAssignableFrom(type))
+            if (Type("Mirage.INetworkNode").IsAssignableFrom(type))
             {
+                var state = State(obj);
                 if (withIdentity)
                 {
                     var identity = RuntimeHelpers.GetUninitializedObject(Type("Mirage.NetworkIdentity"));
                     GC.SuppressFinalize(identity);
-                    networkBehaviour.GetField("_identity", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(obj, identity);
+                    state.GetType().GetMethod("Assign", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(state, new[] { identity, (object)0 });
                 }
                 if (withSyncVars)
                 {
                     var syncVars = RuntimeHelpers.GetUninitializedObject(Type("Mirage.NetworkNodeSyncVars"));
-                    networkBehaviour.GetField("NetworkNodeSyncVars").SetValue(obj, syncVars);
+                    state.GetType().GetProperty("SyncVars").SetValue(state, syncVars);
                 }
             }
             return obj;
         }
+
+        /// <summary>The node's NetworkNodeState, through the INetworkNode.NetworkState interface property.</summary>
+        public object State(object node) => Type("Mirage.INetworkNode").GetProperty("NetworkState").GetValue(node);
 
         /// <summary>Invokes a method, unwrapping TargetInvocationException</summary>
         public object Call(object target, string method, params object[] args)
@@ -458,9 +461,10 @@ namespace Mirage.CodeGen.Tests
         public object Get(object target, string field) =>
             target.GetType().GetField(field, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).GetValue(target);
 
-        public ulong DirtyBits(object behaviour)
+        public ulong DirtyBits(object node)
         {
-            var syncVars = Type("Mirage.NetworkBehaviour").GetField("NetworkNodeSyncVars").GetValue(behaviour);
+            var state = State(node);
+            var syncVars = state.GetType().GetProperty("SyncVars").GetValue(state);
             return (ulong)syncVars.GetType().GetField("_syncVarDirtyBits", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(syncVars);
         }
 

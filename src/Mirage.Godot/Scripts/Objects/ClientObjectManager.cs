@@ -573,6 +573,19 @@ namespace Mirage
             if (logger.LogEnabled()) logger.Log($"[ClientObjectManager] Instantiate Prefab for netid:{msg.NetId}, hash:{msg.PrefabHash}, prefab:{prefab.ResourceName}");
 
             var clone = prefab.Instantiate();
+            // one rule for every spawn path: the identity whose Root is the prefab's top node.
+            // Checked before AddChild (it works out of the tree), so a bad prefab never enters the scene.
+            NetworkIdentity identity;
+            try
+            {
+                identity = NetworkIdentity.GetFromPrefabInstance(clone, prefab.ResourcePath);
+            }
+            catch
+            {
+                clone.Free();
+                throw;
+            }
+
             var parent = SpawnParent ?? GetTree().Root;
             parent.AddChild(clone);
 
@@ -592,7 +605,7 @@ namespace Mirage
                     clone2d.Rotation = spawnValues.Rotation2d.Value;
             }
 
-            return NodeHelper.GetChild<NetworkIdentity>(clone);
+            return identity;
         }
 
         internal NetworkIdentity SpawnSceneObject(SpawnMessage msg)

@@ -70,31 +70,22 @@ namespace Mirage
         private static void ReportIfUnregisteredAfterSpawn(NetworkBehaviour behaviour)
         {
             // a freed node, or an object without a native Godot instance (eg in engine-less tests), can't be checked:
-            // GetParent would throw or crash. IsInstanceValid only looks at the managed side.
+            // the tree walk would throw or crash. IsInstanceValid only looks at the managed side.
             if (!GodotObject.IsInstanceValid(behaviour))
                 return;
 
-            var spawnedIdentity = FindSpawnedAncestorIdentity(behaviour);
-            if (spawnedIdentity == null)
+            // the same rule as every other lookup: the nearest identity whose Root is this node or an ancestor.
+            // TryGetIdentity, not Identity: a setter on an orphan node must not throw here.
+            if (!behaviour.TryGetIdentity(out var identity) || !identity.IsSpawned)
                 return;
 
             if (_reportedUnregistered.TryGetValue(behaviour, out _))
                 return;
             _reportedUnregistered.Add(behaviour, _reported);
 
-            var path = behaviour.IsInsideTree() ? behaviour.GetPath().ToString() : behaviour.Name.ToString();
-            logger.LogError($"A SyncVar changed on '{path}' after {spawnedIdentity} was spawned, but this NetworkBehaviour is not registered with a NetworkIdentity. " +
-                "The change will not be synced and SyncVar hooks will not run. Check that the behaviour's parent is the NetworkIdentity it belongs to.");
-        }
-
-        private static NetworkIdentity FindSpawnedAncestorIdentity(Node node)
-        {
-            for (var parent = node.GetParent(); parent != null; parent = parent.GetParent())
-            {
-                if (parent is NetworkIdentity identity && identity.IsSpawned)
-                    return identity;
-            }
-            return null;
+            var path = NetworkIdentity.DescribeNode(behaviour);
+            logger.LogError($"A SyncVar changed on '{path}' after {identity} was spawned, but this NetworkBehaviour is not in that identity's network node list. " +
+                "The change will not be synced and SyncVar hooks will not run. The list is fixed at spawn: was this node added (or moved here) after the object spawned?");
         }
     }
 }

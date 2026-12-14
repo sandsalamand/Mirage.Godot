@@ -33,9 +33,20 @@ namespace Mirage
                     node2d.Position = new Vector2(600, 200);
                 }
 
+                // the same rule as every other spawn path: the identity whose Root is the prefab's top node
+                NetworkIdentity identity;
+                try
+                {
+                    identity = NetworkIdentity.GetFromPrefabInstance(clone, Player.ResourcePath);
+                }
+                catch
+                {
+                    clone.Free();
+                    throw;
+                }
+
                 GetTree().Root.AddChild(clone);
 
-                var identity = NodeHelper.GetNetworkIdentity(clone, includeChild: true);
                 identity.PrefabHash = PrefabHashHelper.GetPrefabHash(Player);
                 ServerObjectManager.AddCharacter(player, identity);
             }

@@ -8,11 +8,57 @@ using Mirage.Serialization;
 
 namespace Mirage
 {
+    /// <summary>
+    /// A node that takes part in networking for a <see cref="NetworkIdentity"/>. Any node type can implement it,
+    /// including the identity's Root itself.
+    /// </summary>
     public interface INetworkNode
     {
         StringName Name { get; }
         NetworkIdentity Identity { get; }
         int ComponentIndex { get; }
+
+        /// <summary>
+        /// Per-node state. The owning <see cref="NetworkIdentity"/> writes its identity and the node's index into it when the
+        /// object spawns, and clears them in NetworkReset.
+        /// </summary>
+        NetworkNodeState NetworkState { get; }
+    }
+
+    /// <summary>
+    /// Per-node networking state, owned by the node and filled in by its identity.
+    /// <para>
+    /// Identity pushes, nodes don't pull, while spawned: the identity assigns <see cref="Identity"/> and
+    /// <see cref="ComponentIndex"/> when the object starts spawning, and clears them in NetworkReset. The identity also
+    /// sets <see cref="SyncVars"/> for nodes with SyncVars. Before spawn they are empty, and nodes look their identity up
+    /// from the tree (<see cref="NetworkIdentity.FindFor"/>), because code in _Ready commonly needs it.
+    /// </para>
+    /// </summary>
+    public sealed class NetworkNodeState
+    {
+        /// <summary>The identity that spawned this node. Null when not spawned.</summary>
+        public NetworkIdentity Identity { get; private set; }
+        /// <summary>Index in <see cref="NetworkIdentity.NetworkBehaviours"/>; -1 when not spawned.</summary>
+        public int ComponentIndex { get; private set; } = -1;
+        /// <summary>Sync state, created by the identity for nodes with SyncVars or SyncObjects.</summary>
+        public NetworkNodeSyncVars SyncVars { get; internal set; }
+        /// <summary>Filled in the constructor by weaver-generated InitSyncObject calls.</summary>
+        public readonly List<ISyncObject> SyncObjects = new List<ISyncObject>();
+
+        internal void Assign(NetworkIdentity identity, int index)
+        {
+            Identity = identity;
+            ComponentIndex = index;
+        }
+
+        /// <summary>Clears only if <paramref name="identity"/> is the one that assigned it.</summary>
+        internal void Clear(NetworkIdentity identity)
+        {
+            if (Identity != identity)
+                return;
+            Identity = null;
+            ComponentIndex = -1;
+        }
     }
 
     /// <summary>
@@ -59,10 +105,7 @@ namespace Mirage
         public NetworkNodeSyncVars(INetworkNodeWithSyncVar node, NetworkIdentity identity)
         {
             Node = node;
-            if (node is NetworkBehaviour behaviour)
-            {
-                behaviour.NetworkNodeSyncVars = this;
-            }
+            node.NetworkState.SyncVars = this;
 
             Identity = identity;
             if (node is INetworkNodeWithSettings withSettings)
@@ -104,6 +147,25 @@ namespace Mirage
                 syncObject.OnChange += SyncObject_OnChange;
                 syncObject.SetNetworkBehaviour(Node);
             }
+        }
+
+        /// <summary>
+        /// Disconnects this wrapper from its node when the identity drops its network node list (NetworkReset, spawn).
+        /// Without this, a pooled object would keep the old wrapper subscribed to its SyncObjects, and every change would
+        /// also go to identity state that no longer exists.
+        /// </summary>
+        internal void Detach()
+        {
+            if (_syncObjectsInitialized)
+            {
+                foreach (var syncObject in syncObjects)
+                    syncObject.OnChange -= SyncObject_OnChange;
+                _syncObjectsInitialized = false;
+            }
+
+            var state = Node.NetworkState;
+            if (state.SyncVars == this)
+                state.SyncVars = null;
         }
 
         private void SyncObject_OnChange()

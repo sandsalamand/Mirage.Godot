@@ -104,33 +104,11 @@ namespace Mirage
     {
         private static readonly ILogger logger = LogFactory.GetLogger<NetworkIdentity>();
 
-
-        [Export] private Node _root;
-        public Node Root
-        {
-            get
-            {
-                if (_root == null)
-                    _root = this;
-                return _root;
-            }
-        }
+        // Root, its registration and the node/identity lookups are in NetworkIdentity.Resolution.cs
 
         public override void _Ready()
         {
             AddToGroup(nameof(NetworkIdentity));
-        }
-
-        private static IEnumerable<INetworkNode> GetACllhildNodes(Node node)
-        {
-            // todo can we use find_children instead?
-            if (node is INetworkNode nn)
-                yield return nn;
-
-            foreach (var child in node.GetChildren())
-            {
-                GetACllhildNodes(child);
-            }
         }
 
 
@@ -284,13 +262,22 @@ namespace Mirage
         }
 
 
-        [NonSerialized]
         private INetworkNode[] _networkBehavioursCache;
         private NetworkNodeSyncVars[] _networkBehavioursWithSyncVarCache;
 
+        /// <summary>
+        /// True from the moment the object starts spawning until <see cref="NetworkReset"/>.
+        /// While frozen, the network node list (and so every ComponentIndex) does not change: it is part of the wire format.
+        /// </summary>
+        private bool _behavioursFrozen;
 
         /// <summary>
-        /// Array of NetworkBehaviours associated with this NetworkIdentity. Can be in child GameObjects.
+        /// The network nodes of this object, in ComponentIndex order. See <see cref="CollectNetworkNodes"/> for the rule.
+        /// <para>
+        /// Cache policy: the list is collected again when the object starts spawning, kept unchanged while it is spawned,
+        /// and dropped by <see cref="NetworkReset"/> (unspawn, pooling). Reading it before spawn gives the current tree
+        /// but does not freeze it.
+        /// </para>
         /// </summary>
         public INetworkNode[] NetworkBehaviours
         {
@@ -299,10 +286,105 @@ namespace Mirage
                 if (_networkBehavioursCache == null)
                 {
                     if (logger.LogEnabled()) logger.Log($"Finding NetworkBehaviours for {Name}");
-                    _networkBehavioursCache = NodeHelper.FindNetworkBehaviours(this);
+                    _networkBehavioursCache = BuildBehaviourArray();
                 }
                 return _networkBehavioursCache;
             }
+        }
+
+        private INetworkNode[] BuildBehaviourArray()
+        {
+            var nodes = CollectNetworkNodes();
+            // the component index is written as a byte
+            if (nodes.Count > byte.MaxValue)
+                throw new InvalidOperationException($"{this} has {nodes.Count} network nodes. Only {byte.MaxValue} are allowed per NetworkIdentity.");
+
+            var array = new INetworkNode[nodes.Count];
+            for (var i = 0; i < nodes.Count; i++)
+                array[i] = (INetworkNode)nodes[i];
+            return array;
+        }
+
+        /// <summary>
+        /// The first network node of type <typeparamref name="T"/> on this object (ComponentIndex order), or null.
+        /// <para>
+        /// Use it instead of searching the tree from the identity or from Root: in the leaf layout the identity has no
+        /// children, and a search from Root can return a node of a nested object (an item the player is carrying).
+        /// </para>
+        /// </summary>
+        public T GetNetworkNode<T>() where T : class
+        {
+            foreach (var node in NetworkBehaviours)
+            {
+                if (node is T t)
+                    return t;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Index of <paramref name="node"/> in <see cref="NetworkBehaviours"/>, or -1.
+        /// </summary>
+        public int IndexOf(INetworkNode node)
+        {
+            var behaviours = NetworkBehaviours;
+            for (var i = 0; i < behaviours.Length; i++)
+            {
+                if (ReferenceEquals(behaviours[i], node))
+                    return i;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// Called when the object starts spawning (server or client). Collects the network nodes from the current tree,
+        /// pushes this identity and each node's index into the node's <see cref="NetworkNodeState"/>, and freezes the
+        /// list until <see cref="NetworkReset"/>.
+        /// </summary>
+        private void PrepareBehavioursForSpawn()
+        {
+            if (_behavioursFrozen)
+                return;
+
+            // anything collected before spawn (SetOwner, user code) may be stale: drop it and collect again
+            ReleaseBehaviourCaches();
+            var behaviours = NetworkBehaviours;
+            for (var i = 0; i < behaviours.Length; i++)
+            {
+                behaviours[i].NetworkState.Assign(this, i);
+                if (behaviours[i] is NetworkBehaviour nb)
+                    nb.OnSpawnStateAssigned();
+            }
+            _behavioursFrozen = true;
+        }
+
+        /// <summary>
+        /// Drops the network node list and everything derived from it: the SyncVar wrappers (unsubscribing them from their
+        /// SyncObjects), the RPC collection, the visibility lookup, and the identity and index pushed into each node.
+        /// </summary>
+        private void ReleaseBehaviourCaches()
+        {
+            if (_networkBehavioursWithSyncVarCache != null)
+            {
+                foreach (var syncVars in _networkBehavioursWithSyncVarCache)
+                    syncVars.Detach();
+            }
+
+            if (_networkBehavioursCache != null)
+            {
+                foreach (var node in _networkBehavioursCache)
+                {
+                    if (node is GodotObject obj && !IsInstanceValid(obj))
+                        continue;
+                    node.NetworkState.Clear(this);
+                }
+            }
+
+            _networkBehavioursCache = null;
+            _networkBehavioursWithSyncVarCache = null;
+            _remoteCallCollection = null;
+            _visibility = null;
+            _behavioursFrozen = false;
         }
 
         private NetworkNodeSyncVars[] NetworkNodeSyncVars
@@ -318,6 +400,20 @@ namespace Mirage
                 }
 
                 return _networkBehavioursWithSyncVarCache;
+            }
+        }
+
+        /// <summary>
+        /// A network node in the frozen list was freed while the object is spawned. Nothing can recover the index layout on
+        /// both peers, so fail with a clear message instead of an ObjectDisposedException deep inside.
+        /// </summary>
+        private void ThrowIfBehaviourFreed(NetworkNodeSyncVars comp)
+        {
+            if (comp.Node is GodotObject obj && !IsInstanceValid(obj))
+            {
+                throw new InvalidOperationException($"A network node of {this} was freed while the object is spawned. " +
+                    "The network node list is fixed while spawned; remove network nodes only after unspawning, " +
+                    "or give the removable part its own NetworkIdentity.");
             }
         }
 
@@ -433,20 +529,37 @@ namespace Mirage
         }
 
         /// <summary>
-        /// Unspawns the object when its node is freed on the server, for example by QueueFree or a scene change.
+        /// Registers <see cref="Root"/> when this node gets a parent, and unspawns the object when its node is freed on the
+        /// server, for example by QueueFree or a scene change.
         /// </summary>
         /// <remarks>
-        /// This must not use _ExitTree: Godot also calls that on Reparent and RemoveChild, which would
+        /// Unspawning must not use _ExitTree: Godot also calls that on Reparent and RemoveChild, which would
         /// unspawn the object for every client. Removing a spawned object from the tree without freeing it
         /// (for example to pool it) leaves it spawned; call ServerObjectManager.Destroy to unspawn it.
+        /// <para>
+        /// Registration uses NOTIFICATION_PARENTED, which Godot also sends during PackedScene.Instantiate, so a prefab
+        /// instance resolves before it is added to the tree. This class is sealed; C# _Notification overrides don't call
+        /// the base class automatically, so a subclass would have to call base._Notification.
+        /// </para>
         /// </remarks>
         public override void _Notification(int what)
         {
-            // If false the object has already been unspawned
-            // if it is still true, then we need to unspawn it
-            if (what == NotificationPredelete && IsServer)
+            switch ((long)what)
             {
-                ServerObjectManager.Destroy(this);
+                case NotificationParented:
+                    RegisterRoot();
+                    break;
+                case NotificationUnparented:
+                    UnregisterRoot();
+                    break;
+                case NotificationPredelete:
+                    UnregisterRoot();
+                    // If false the object has already been unspawned
+                    // if it is still true, then we need to unspawn it.
+                    // destroyServerObject: false, because the node is already being freed
+                    if (IsServer)
+                        ServerObjectManager.Destroy(this, destroyServerObject: false);
+                    break;
             }
         }
 
@@ -602,6 +715,7 @@ namespace Mirage
             for (var i = 0; i < components.Length; ++i)
             {
                 var comp = components[i];
+                ThrowIfBehaviourFreed(comp);
 
                 // always sync for initial
                 // so check ShouldSync if initial is false
@@ -687,6 +801,7 @@ namespace Mirage
 
                     // deserialize this component
                     var comp = components[index];
+                    ThrowIfBehaviourFreed(comp);
                     OnDeserialize(comp, reader, initialState);
 
                     // check if owner values should be forwarded to observer
@@ -798,6 +913,8 @@ namespace Mirage
 
         internal void SetServerValues(NetworkServer networkServer, ServerObjectManager serverObjectManager)
         {
+            PrepareBehavioursForSpawn();
+
             Server = networkServer;
             ServerObjectManager = serverObjectManager;
             World = networkServer.World;
@@ -810,6 +927,9 @@ namespace Mirage
 
         internal void SetClientValues(ClientObjectManager clientObjectManager, SpawnMessage msg)
         {
+            // host: already prepared (and frozen) by SetServerValues
+            PrepareBehavioursForSpawn();
+
             var spawnValues = msg.SpawnValues;
             if (Root is Node3D clone3d)
             {
@@ -1033,24 +1153,34 @@ namespace Mirage
 
 
         /// <summary>
-        /// Marks the identity for future reset, this is because we cant reset the identity during destroy
-        /// as people might want to be able to read the members inside OnDestroy(), and we have no way
-        /// of invoking reset after OnDestroy is called.
+        /// Returns the identity to its unspawned state, so the same node can be spawned again (pooling, scene objects).
+        /// <para>
+        /// Keeps what describes the object rather than one spawn of it: <see cref="PrefabHash"/>, <see cref="SceneHash"/>
+        /// (scene objects are found again by it on the next spawn), <see cref="SpawnSettings"/>, the Root override and
+        /// event listeners. Everything else is cleared, including every cache derived from the network node list.
+        /// </para>
         /// </summary>
-        // IMPORTANT: dont use `Reset` as function name because that is a unity callback
         internal void NetworkReset()
         {
             ResetSyncObjects();
 
             _clientStarted = false;
             _localPlayerStarted = false;
+            _hadAuthority = false;
+            HasAuthority = false;
+            InitialState = false;
             NetId = 0;
             Server = null;
             Client = null;
             ServerObjectManager = null;
             ClientObjectManager = null;
+            World = null;
+            SyncVarSender = null;
             _owner = null;
-            _networkBehavioursCache = null;
+
+            // the network node list, the SyncVar wrappers (and their SyncObject subscriptions), the RPC collection,
+            // the visibility lookup, and the identity and index pushed into each node
+            ReleaseBehaviourCaches();
 
             ClearObservers();
             ResetEvents();
@@ -1063,6 +1193,7 @@ namespace Mirage
             _onStartClient.Reset();
             _onStartLocalPlayer.Reset();
             _onAuthorityChanged.Reset();
+            _onOwnerChanged.Reset();
             _onStopClient.Reset();
             _onStopServer.Reset();
         }
