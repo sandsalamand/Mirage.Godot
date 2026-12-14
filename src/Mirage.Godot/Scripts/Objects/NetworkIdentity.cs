@@ -678,8 +678,9 @@ namespace Mirage
         }
 
         /// <summary>
-        /// Registers <see cref="Root"/> when this node gets a parent, and unspawns the object when this node is freed on the
-        /// server before Root's <see cref="NetworkRootWatcher"/> unspawned it.
+        /// Registers <see cref="Root"/> when this node gets a parent, and unspawns the object when this node is freed
+        /// before Root's <see cref="NetworkRootWatcher"/> unspawned it: on the server it is destroyed for every client, on a
+        /// remote client it is stopped and forgotten (see <see cref="ClientObjectManager.OnIdentityFreedLocally"/>).
         /// </summary>
         /// <remarks>
         /// Unspawning must not use _ExitTree: Godot also calls that on Reparent and RemoveChild, which would
@@ -711,17 +712,29 @@ namespace Mirage
                     UnregisterRoot();
                     // If false the object has already been unspawned
                     // if it is still true, then we need to unspawn it.
-                    // destroyServerObject: false, because the node is already being freed
-                    if (IsServer)
-                        ServerObjectManager.Destroy(this, destroyServerObject: false);
+                    UnspawnFreedObject();
                     break;
             }
+        }
+
+        /// <summary>
+        /// This object is being freed while it is spawned. On the server (host included) it is destroyed for every client;
+        /// destroyServerObject is false because the node is already being freed. On a remote client it was freed here
+        /// before the server destroyed it (its scene was unloaded, or its network parent was freed): it is stopped and
+        /// forgotten.
+        /// </summary>
+        private void UnspawnFreedObject()
+        {
+            if (IsServer)
+                ServerObjectManager.Destroy(this, destroyServerObject: false);
+            else if (IsClient)
+                ClientObjectManager?.OnIdentityFreedLocally(this);
         }
 
         private NetworkRootWatcher _rootWatcher;
         private bool _rootWatcherPending;
 
-        /// <summary>Server side, at spawn: make sure Root has a <see cref="NetworkRootWatcher"/>.</summary>
+        /// <summary>At spawn, on the server and on a remote client: make sure Root has a <see cref="NetworkRootWatcher"/>.</summary>
         private void WatchRoot()
         {
             if (_rootWatcher != null || _rootWatcherPending)
@@ -737,7 +750,7 @@ namespace Mirage
         private void AttachRootWatcher()
         {
             _rootWatcherPending = false;
-            if (!IsInstanceValid(this) || !IsServer || _rootWatcher != null)
+            if (!IsInstanceValid(this) || !(IsServer || IsClient) || _rootWatcher != null)
                 return;
 
             var root = Root;
@@ -749,6 +762,16 @@ namespace Mirage
             watcher.Watch(this);
             root.AddChild(watcher, false, InternalMode.Back);
             _rootWatcher = watcher;
+        }
+
+        /// <summary>
+        /// A remote client unspawned a prefab instance and is freeing its Root: the watcher dies with Root and must not
+        /// report it.
+        /// </summary>
+        internal void DisarmRootWatcher()
+        {
+            _rootWatcher?.Disarm();
+            _rootWatcher = null;
         }
 
         /// <summary>NetworkReset: the object no longer needs unspawning when Root is freed.</summary>
@@ -777,9 +800,7 @@ namespace Mirage
             if (root == null || root.IsInsideTree() || root != Root)
                 return;
 
-            // destroyServerObject: false, because Root is already being freed
-            if (IsServer)
-                ServerObjectManager.Destroy(this, destroyServerObject: false);
+            UnspawnFreedObject();
         }
 
         internal void StartServer()
@@ -1180,6 +1201,10 @@ namespace Mirage
 
             foreach (var behaviour in NetworkNodeSyncVars)
                 behaviour.InitializeSyncObjects();
+
+            // the host's copy is the server's, which already watches Root
+            if (!IsServer)
+                WatchRoot();
         }
 
         /// <summary>

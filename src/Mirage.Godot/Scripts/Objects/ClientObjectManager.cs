@@ -57,6 +57,12 @@ namespace Mirage
         private int _session;
 
         /// <summary>
+        /// NetIds of objects this client freed itself before the server destroyed them (see <see cref="OnIdentityFreedLocally"/>),
+        /// so their destroy message, if it still comes, isn't reported as unknown.
+        /// </summary>
+        private readonly HashSet<uint> _freedLocally = new HashSet<uint>();
+
+        /// <summary>
         /// List of prefabs that will be registered with the spawning system.
         /// <para>For each of these prefabs, ClientManager.RegisterPrefab() will be automatically invoke.</para>
         /// </summary>
@@ -129,6 +135,7 @@ namespace Mirage
             // a handler still running sees _client == null when it finishes, and frees what it made
             _asyncInFlight.Clear();
             _destroyedWhileAsync.Clear();
+            _freedLocally.Clear();
             ClearSpawners();
             DestroyAllClientObjects();
 
@@ -449,6 +456,8 @@ namespace Mirage
                 // no NetworkReset here, so HasAuthority and NetId stay readable until the node is freed. Pending
                 // owner-to-server changes can't be sent any more (the server destroyed the object), so drop them.
                 identity.SyncVarSender?.RemoveDirtyObject(identity);
+                // the object is unspawned already: freeing Root must not report it again
+                identity.DisarmRootWatcher();
                 identity.Root.QueueFree();
             }
             else
@@ -994,6 +1003,10 @@ namespace Mirage
             {
                 if (logger.LogEnabled()) logger.Log($"netId {netId} was destroyed while it was still waiting for its network parent");
             }
+            else if (_freedLocally.Remove(netId))
+            {
+                if (logger.LogEnabled()) logger.Log($"netId {netId} was already freed on this client");
+            }
             else if (_asyncInFlight.Contains(netId))
             {
                 // its handler frees what it made when it finishes
@@ -1020,6 +1033,42 @@ namespace Mirage
                 localObject.NotifyAuthority();
                 localObject.StartClient();
                 CheckForLocalPlayer(localObject);
+            }
+        }
+
+        /// <summary>
+        /// A spawned object was freed on this remote client before the server destroyed it: its scene was unloaded here
+        /// (a scene change frees the old scene's objects before, or instead of, their destroy messages), or its network
+        /// parent was freed and took it along. Called by the identity's <see cref="NetworkRootWatcher"/> while every node
+        /// of the object is still alive, or by the identity's own PREDELETE.
+        /// <para>
+        /// Runs the stop callbacks (authority, then OnStopClient) like a destroy from the server would, and forgets the
+        /// object. Its destroy message, if it still comes, is then ignored quietly.
+        /// </para>
+        /// </summary>
+        internal void OnIdentityFreedLocally(NetworkIdentity identity)
+        {
+            if (_client == null || _client.IsLocalClient)
+                return;
+
+            var netId = identity.NetId;
+            if (netId == 0 || !_client.World.TryGetIdentity(netId, out var inWorld) || inWorld != identity)
+                return;
+
+            if (logger.LogEnabled()) logger.Log($"{identity} was freed on this client before the server destroyed it: stopping it");
+
+            try
+            {
+                if (identity.HasAuthority)
+                    identity.CallStopAuthority();
+                identity.StopClient();
+            }
+            finally
+            {
+                // nothing can be sent for it any more
+                identity.SyncVarSender?.RemoveDirtyObject(identity);
+                _client.World.RemoveIdentity(netId);
+                _freedLocally.Add(netId);
             }
         }
 

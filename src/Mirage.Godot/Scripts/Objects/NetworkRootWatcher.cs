@@ -4,7 +4,9 @@ namespace Mirage
 {
     /// <summary>
     /// Unspawns a spawned object when its <see cref="NetworkIdentity.Root"/> is freed, while every node of the object is
-    /// still alive. The identity adds it on the server at spawn, as an internal child of Root, and NetworkReset removes it.
+    /// still alive. The identity adds it at spawn, on the server and on a remote client, as an internal child of Root, and
+    /// NetworkReset removes it. On the server the object is destroyed for every client; on a remote client (whose copy was
+    /// freed by its own scene change, or with its network parent) it is stopped and forgotten, so OnStopClient runs there too.
     /// </summary>
     /// <remarks>
     /// <para>
