@@ -440,8 +440,22 @@ namespace Mirage
                 "SendSpawnMessage should only be called if OnlySpawnOnAuthenticated is false, player is authenticated, or there is custom visibility");
             if (logger.LogEnabled()) logger.Log($"Server SendSpawnMessage: name={identity.Name} PrefabHash={identity.PrefabHash:X} SceneHash={identity.SceneHash:X} netId={identity.NetId}");
 
-            if (identity.PrefabHash == 0)
+            // a scene object sends its scene id split in two (level hash, object hash); a prefab sends its prefab hash
+            int prefabHash;
+            int? sceneHash = null;
+            if (identity.SceneId is ulong sceneId)
+            {
+                sceneHash = (int)(sceneId >> 32);
+                prefabHash = (int)(uint)sceneId;
+            }
+            else if (identity.PrefabHash != 0)
+            {
+                prefabHash = identity.PrefabHash;
+            }
+            else
+            {
                 throw new SpawnObjectException($"{identity} had no PrefabHash. Without one it will be unable to spawn on client");
+            }
 
             // one writer for owner, one for observers
             using (PooledNetworkWriter ownerWriter = NetworkWriterPool.GetWriter(), observersWriter = NetworkWriterPool.GetWriter())
@@ -455,8 +469,8 @@ namespace Mirage
                     NetId = identity.NetId,
                     IsMainCharacter = player.Identity == identity,
                     IsOwner = isOwner,
-                    PrefabHash = identity.PrefabHash,
-                    SceneHash = identity.SceneHash,
+                    PrefabHash = prefabHash,
+                    SceneHash = sceneHash,
                     Payload = payload,
                 };
 
@@ -629,6 +643,7 @@ namespace Mirage
 
             var comparer = new NetworkIdentityComparer();
             var identities = this.GetAllNetworkIdentities().OrderBy(x => x, comparer);
+            var currentScene = GetTree().CurrentScene;
             foreach (var identity in identities)
             {
                 if (identity.IsSceneObject)
@@ -636,6 +651,12 @@ namespace Mirage
                     if (logger.LogEnabled()) logger.Log($"SpawnObjects PrefabHash={identity.PrefabHash:X} SceneHash={identity.SceneHash:X} name:{identity.Name}");
 
                     Spawn(identity);
+                }
+                else if (!identity.IsSpawned && identity.PrefabHash == 0 && currentScene != null
+                    && NetworkScene.FindLevelRoot(identity) == currentScene && NetworkScene.FindActive(currentScene) == null)
+                {
+                    // saved in the current scene, which has no NetworkScene: it would silently never spawn
+                    logger.LogWarning($"'{identity.GetPath()}' is saved in the current scene '{currentScene.SceneFilePath}', which has no NetworkScene node, so it is not a scene object and will never spawn. Add a NetworkScene to the scene.");
                 }
             }
         }

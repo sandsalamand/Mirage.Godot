@@ -195,7 +195,12 @@ namespace Mirage
 
             foreach (var obj in sceneObjects)
             {
-                spawnableObjects.Add(obj.SceneId.Value, obj);
+                var sceneId = obj.SceneId.Value;
+                if (!spawnableObjects.TryAdd(sceneId, obj))
+                {
+                    logger.LogError($"Scene id {sceneId:X16} is used by '{spawnableObjects[sceneId].GetPath()}' and '{obj.GetPath()}'. The second one will never spawn.");
+                    continue;
+                }
                 if (deactivate)
                     obj.SetNetworkActive(false);
             }
@@ -444,14 +449,23 @@ namespace Mirage
 
             identity.StopClient();
 
-            if (_handlers.TryGetValue(identity.PrefabHash, out var handler) && handler.UnspawnHandler != null)
+            // scene objects first: a scene object is never a prefab, whatever its PrefabHash says
+            if (identity.IsSceneObject)
+            {
+                identity.NetworkReset();
+                // hidden and not processing (a hidden node still processes and simulates physics)
+                identity.SetNetworkActive(false);
+
+                spawnableObjects[identity.SceneId.Value] = identity;
+            }
+            else if (_handlers.TryGetValue(identity.PrefabHash, out var handler) && handler.UnspawnHandler != null)
             {
                 handler.UnspawnHandler.Invoke(identity);
                 // need to call reset incase user puts object in pool and wants to re-use it later
                 // it needs to be dont after the handler so user still has access to network fields while cleaning it up
                 identity.NetworkReset();
             }
-            else if (!identity.IsSceneObject)
+            else
             {
                 // no NetworkReset here, so HasAuthority and NetId stay readable until the node is freed. Pending
                 // owner-to-server changes can't be sent any more (the server destroyed the object), so drop them.
@@ -459,14 +473,6 @@ namespace Mirage
                 // the object is unspawned already: freeing Root must not report it again
                 identity.DisarmRootWatcher();
                 identity.Root.QueueFree();
-            }
-            else
-            {
-                identity.NetworkReset();
-                // hidden and not processing (a hidden node still processes and simulates physics)
-                identity.SetNetworkActive(false);
-
-                spawnableObjects[identity.SceneId.Value] = identity;
             }
 
             _client.World.RemoveIdentity(netId);
@@ -502,7 +508,9 @@ namespace Mirage
 
         private void ApplySpawnPayload(NetworkIdentity identity, SpawnMessage msg)
         {
-            identity.PrefabHash = msg.PrefabHash;
+            // for a scene object the message's PrefabHash is half of its scene id, not a prefab
+            if (!msg.SceneHash.HasValue)
+                identity.PrefabHash = msg.PrefabHash;
 
             identity.SetClientValues(this, msg);
 
