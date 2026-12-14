@@ -28,10 +28,12 @@ namespace Mirage.RemoteCalls
                 {
                     counts[i] = withRpc.GetRpcCount();
                     totalCount += counts[i];
-
-                    if (i > 0)
-                        IndexOffset[i] = IndexOffset[i - 1] + counts[i - 1];
                 }
+
+                // every node gets an offset, also one without RPCs (its count is 0). Computing it only for
+                // INetworkNodeWithRpc nodes left the next node's offset at 0, so its RPC indexes collided with the first node's.
+                if (i > 0)
+                    IndexOffset[i] = IndexOffset[i - 1] + counts[i - 1];
             }
 
             RemoteCalls = new RemoteCall[totalCount];
