@@ -826,7 +826,8 @@ namespace Mirage
             AttachRootWatcher();
         }
 
-        private void AttachRootWatcher()
+        /// <param name="unconfirmed">See <see cref="NetworkRootWatcher.Unconfirmed"/>.</param>
+        private void AttachRootWatcher(bool unconfirmed = false)
         {
             if (_rootWatcher != null)
                 return;
@@ -838,6 +839,8 @@ namespace Mirage
 
             var watcher = new NetworkRootWatcher { Name = nameof(NetworkRootWatcher) };
             watcher.Watch(this);
+            if (unconfirmed)
+                watcher.MarkUnconfirmed();
             _rootWatcher = watcher;
             _movingRootWatcher = true;
             try
@@ -933,7 +936,11 @@ namespace Mirage
             watcher.QueueFree();
         }
 
-        /// <summary>Root's watcher is being freed: Root is being freed, and every node of the object is still alive.</summary>
+        /// <summary>
+        /// Root's watcher is being freed. If Root is being freed, every node of the object is still alive: unspawn it now.
+        /// If only the watcher is (game code freed it, or every child of Root), the object stays spawned and a new watcher
+        /// takes its place.
+        /// </summary>
         internal void OnRootWatcherFreed(NetworkRootWatcher watcher)
         {
             if (_rootWatcher != watcher)
@@ -942,12 +949,23 @@ namespace Mirage
             _rootWatcher = null;
             StopListeningToRoot();
 
-            // Root leaves the tree before its children are freed. Still inside: only the watcher itself was freed.
-            var root = watcher.GetParent();
-            if (root == null || root.IsInsideTree() || root != Root)
+            var root = Root;
+            // Godot takes a freed node out of its parent, and so out of the tree, before it frees the node's children.
+            // Root still in the tree, or with a parent: only the watcher is being freed. (A watcher moved away from Root
+            // says nothing about Root either.)
+            if (root == null || !IsInstanceValid(root) || watcher.GetParent() != root || root.IsInsideTree() || root.GetParent() != null)
+            {
+                WatchRoot();
                 return;
+            }
 
-            UnspawnFreedObject();
+            // Root is out of the tree with no parent: either it is being freed, or only the watcher is (Root was taken out of
+            // the tree and kept). A new watcher added now tells them apart: it is Root's last child, so if Root is being
+            // freed Godot frees it next, before Root's other children, while it is still unconfirmed.
+            if (watcher.Unconfirmed)
+                UnspawnFreedObject();
+            else
+                AttachRootWatcher(unconfirmed: true);
         }
 
         internal void StartServer()

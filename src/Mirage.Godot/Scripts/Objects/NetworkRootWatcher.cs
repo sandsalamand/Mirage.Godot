@@ -22,13 +22,38 @@ namespace Mirage
     /// of the object or add one to the old parent. ServerObjectManager.Destroy unspawns inside the tree.
     /// A Reparent or RemoveChild frees nothing, so it doesn't unspawn.
     /// </para>
+    /// <para>
+    /// The identity keeps it the last child added to Root (a node added after it would be freed first), and puts a new
+    /// one in its place when only the watcher is freed. A freed watcher whose Root is out of the tree with no parent can't
+    /// tell on its own whether Root is being freed or was only taken out of the tree: the identity adds an unconfirmed
+    /// watcher in its place, which Godot frees next if Root is being freed, and which unspawns the object then.
+    /// </para>
     /// <para>Internal: GetChildren(), GetChildCount() and node searches don't see it, and it is never saved.</para>
     /// </remarks>
     public sealed partial class NetworkRootWatcher : Node
     {
         private NetworkIdentity _identity;
 
+        /// <summary>
+        /// True for a watcher that took the place of one freed while Root was out of the tree with no parent, until the next
+        /// deferred calls run. Freed before that, it was freed along with Root (see
+        /// <see cref="NetworkIdentity.OnRootWatcherFreed"/>).
+        /// </summary>
+        internal bool Unconfirmed { get; private set; }
+
         internal void Watch(NetworkIdentity identity) => _identity = identity;
+
+        internal void MarkUnconfirmed()
+        {
+            Unconfirmed = true;
+            // a local, so the deferred call doesn't belong to this node, which may be freed by then
+            var self = this;
+            Callable.From(() =>
+            {
+                if (IsInstanceValid(self))
+                    self.Unconfirmed = false;
+            }).CallDeferred();
+        }
 
         /// <summary>The identity unspawned: freeing this node must not unspawn it again.</summary>
         internal void Disarm() => _identity = null;
