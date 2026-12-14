@@ -160,10 +160,8 @@ namespace Mirage
             // the node's own child first: otherwise GetNetworkIdentity(prefabRoot, includeChild: true) walks up first
             // and returns any identity that is a sibling of an ancestor (eg a scene-level "Managers" identity)
             // instead of the prefab's own child identity
-            // HOMUNCULUS(identity-layout): ancestors only, no sibling search. In this game the identity is the parent
-            // of its NetworkBehaviours, and searching siblings attached behaviours to the wrong identity.
             var found = (includeChild && TryGetChild(node, out identity))
-                || TryGetParent<NetworkIdentity>(node, includeSiblings: false, out identity);
+                || TryGetParent<NetworkIdentity>(node, includeSiblings: true, out identity);
 
             if (logger.LogEnabled())
             {
