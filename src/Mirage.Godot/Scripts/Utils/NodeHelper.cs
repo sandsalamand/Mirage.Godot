@@ -157,8 +157,11 @@ namespace Mirage
         private static NetworkIdentity GetNetworkIdentityInternal(Node node, bool includeChild)
         {
             NetworkIdentity identity;
-            var found = TryGetParent<NetworkIdentity>(node, includeSiblings: true, out identity)
-                || (includeChild && TryGetChild(node, out identity));
+            // the node's own child first: otherwise GetNetworkIdentity(prefabRoot, includeChild: true) walks up first
+            // and returns any identity that is a sibling of an ancestor (eg a scene-level "Managers" identity)
+            // instead of the prefab's own child identity
+            var found = (includeChild && TryGetChild(node, out identity))
+                || TryGetParent<NetworkIdentity>(node, includeSiblings: true, out identity);
 
             if (logger.LogEnabled())
             {
