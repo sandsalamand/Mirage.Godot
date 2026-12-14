@@ -426,13 +426,18 @@ namespace Mirage
         }
 
         /// <summary>
-        /// Unity will Destroy all networked objects on Scene Change, so we have to handle that here silently.
-        /// That means we cannot have any warning or logging in this method.
-        public override void _ExitTree()
+        /// Unspawns the object when its node is freed on the server, for example by QueueFree or a scene change.
+        /// </summary>
+        /// <remarks>
+        /// This must not use _ExitTree: Godot also calls that on Reparent and RemoveChild, which would
+        /// unspawn the object for every client. Removing a spawned object from the tree without freeing it
+        /// (for example to pool it) leaves it spawned; call ServerObjectManager.Destroy to unspawn it.
+        /// </remarks>
+        public override void _Notification(int what)
         {
             // If false the object has already been unspawned
             // if it is still true, then we need to unspawn it
-            if (IsServer)
+            if (what == NotificationPredelete && IsServer)
             {
                 ServerObjectManager.Destroy(this);
             }
