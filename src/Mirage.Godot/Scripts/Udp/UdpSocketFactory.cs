@@ -17,9 +17,14 @@ namespace Mirage.Udp
 
         public override ISocket CreateServerSocket() => new UdpSocket();
 
+        /// <summary>
+        /// Every address on <see cref="Port"/>: IPv6 and IPv4 (the socket is dual-stack) where the OS supports IPv6, IPv4
+        /// otherwise. Without IPv6 (eg a container, or a kernel built without it) an IPv6 socket can't even be created.
+        /// </summary>
         public override IEndPoint GetBindEndPoint()
         {
-            return new EndPointWrapper(new IPEndPoint(IPAddress.IPv6Any, Port));
+            var any = Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
+            return new EndPointWrapper(new IPEndPoint(any, Port));
         }
 
         public override IEndPoint GetConnectEndPoint(string address = null, ushort? port = null)

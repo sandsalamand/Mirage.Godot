@@ -16,9 +16,11 @@ namespace Mirage.Udp
             Endpoint = (EndPointWrapper)endPoint;
 
             socket = CreateSocket(Endpoint.inner);
+            // An IPv6 socket also takes IPv4. Only an IPv6 socket has the option: setting it on an IPv4 one throws.
             // todo add option to disable DualMode
             //      this is needing to run on platforms like nintendo switch
-            socket.DualMode = true;
+            if (socket.AddressFamily == AddressFamily.InterNetworkV6)
+                socket.DualMode = true;
             socket.Bind(Endpoint.inner);
         }
 
