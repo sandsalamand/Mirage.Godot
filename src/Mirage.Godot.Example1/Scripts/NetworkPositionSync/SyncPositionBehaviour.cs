@@ -393,7 +393,6 @@ public partial class SyncPositionBehaviour : NetworkBehaviour
 
         Position = state.Position;
         Rotation = state.Rotation;
-        GD.Print(state.Position, state.Rotation);
 
         // remove snapshots older than 2times sync interval, they will never be used by Interpolation
         var removeTime = snapshotTime - (_system.TimeSync.ClientDelay * 1.5f);
@@ -407,7 +406,6 @@ public partial class SyncPositionBehaviour : NetworkBehaviour
         _target.Position = position;
         _target.Rotation = rotation;
         RpcTeleport(position, rotation);
-        GD.Print(position, rotation);
     }
 
     [ClientRpc]
@@ -416,7 +414,6 @@ public partial class SyncPositionBehaviour : NetworkBehaviour
         _snapshotBuffer.ClearBuffer();
         _target.Position = position;
         _target.Rotation = rotation;
-        GD.Print(position, rotation);
     }
     #endregion
 }
