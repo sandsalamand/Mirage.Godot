@@ -17,9 +17,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- fixtures are compiled by the tests, not by this project -->
     <DefaultItemExcludes>$(DefaultItemExcludes);Fixtures/**</DefaultItemExcludes>
-    <!-- Mirage.Godot must only be built through Mirage.CodeGen, which passes MirageBuildingCodeGen=true. A transitive
-         reference here would build it without that property, which runs its PostBuild weave: a nested `dotnet build`
-         whose reusable MSBuild nodes keep Exec's output pipe open, hanging this build for minutes. -->
+    <!-- Mirage.Godot and its libraries must be built the way Mirage.CodeGen builds them, with MirageBuildingCodeGen=true.
+         A transitive reference here would build them a second time without that property, in parallel. -->
     <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
   </PropertyGroup>
 

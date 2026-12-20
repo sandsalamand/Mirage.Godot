@@ -5,22 +5,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
   </PropertyGroup>
+  <!-- Builds the runtime on its own, for Mirage.CodeGen and its tests to find Mirage's types in. It isn't woven: games and
+       the example compile these scripts into their own assembly, and the weaver weaves that (Mirage.Weaver.targets). -->
   <ItemGroup>
     <ProjectReference Include="..\Mirage.Core\Mirage.Logging\Mirage.Logging.csproj" />
     <ProjectReference Include="..\Mirage.Core\Mirage.SocketLayer\Mirage.SocketLayer.csproj" />
   </ItemGroup>
-  <Target Name="PostBuild" AfterTargets="PostBuildEvent" Condition="'$(MirageBuildingCodeGen)' != 'true'">
-    <!-- <Message Text="[Mirage] Post Build" Importance="high" /> -->
-    <Exec Command="dotnet build $(ProjectDir)/../Mirage.Core/Mirage.CodeGen/Mirage.CodeGen.csproj -c Release" />
-    <Exec Condition=" '$(OS)' == 'Windows_NT' " Command="$(ProjectDir)../Mirage.Core/Mirage.CodeGen/bin/Release/net8.0/Mirage.CodeGen.exe $(TargetPath) -force" />
-    <Exec Condition=" '$(OS)' == 'Unix' " Command="$(ProjectDir)../Mirage.Core/Mirage.CodeGen/bin/Release/net8.0/Mirage.CodeGen $(TargetPath) -force" />
-    <Error Condition="$(ExitCode) == 1" />
-  </Target>
-  <Target Name="PrePublish" BeforeTargets="Publish" Condition="'$(MirageBuildingCodeGen)' != 'true'">
-    <!-- <Message Text="[Mirage] Pre-Publish" Importance="high" /> -->
-    <Exec Command="dotnet build $(ProjectDir)/../Mirage.Core/Mirage.CodeGen/Mirage.CodeGen.csproj -c Release" />
-    <Exec Condition=" '$(OS)' == 'Windows_NT' " Command="$(ProjectDir)../Mirage.Core/Mirage.CodeGen/bin/Release/net8.0/Mirage.CodeGen.exe $(PublishDir)$(TargetFileName) $(TargetDir) -force" />
-    <Exec Condition=" '$(OS)' == 'Unix' " Command="$(ProjectDir)../Mirage.Core/Mirage.CodeGen/bin/Release/net8.0/Mirage.CodeGen $(PublishDir)$(TargetFileName) $(TargetDir) -force" />
-    <Error Condition="$(ExitCode) == 1" />
-  </Target>
 </Project>
