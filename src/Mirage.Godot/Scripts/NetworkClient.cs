@@ -129,7 +129,7 @@ namespace Mirage
 
             var socket = SocketFactory.CreateClientSocket();
             var maxPacketSize = SocketFactory.MaxPacketSize;
-            MessageHandler = new MessageHandler(World, DisconnectOnException, RethrowException);
+            MessageHandler = new MessageHandler(World, DisconnectOnException, RethrowException, disconnectUnauthenticated: false);
             var dataHandler = new DataHandler(MessageHandler);
 
             _syncVarReceiver = new SyncVarReceiver(World, MessageHandler);
@@ -216,7 +216,7 @@ namespace Mirage
             World = server.World;
 
             // create local connection objects and connect them
-            MessageHandler = new MessageHandler(World, DisconnectOnException, RethrowException);
+            MessageHandler = new MessageHandler(World, DisconnectOnException, RethrowException, disconnectUnauthenticated: false);
             var dataHandler = new DataHandler(MessageHandler);
             (var clientConn, var serverConn) = PipePeerConnection.Create(dataHandler, serverDataHandler, OnHostDisconnected, null);
 
