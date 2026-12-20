@@ -17,85 +17,72 @@ Video Demo of example project: https://youtu.be/Ty55PZWtsJI
 
 Documentation for the unity version of Mirage can be found at [https://miragenet.github.io/Mirage/](https://miragenet.github.io/Mirage/). Most of the same concepts will apply to the Godot version.
 
-## Install 
+## Install
 
-Requirements:  
-- Install .NET 8: https://dotnet.microsoft.com/en-us/download/dotnet/8.0  
-- Make sure to create c# solution in godot, [this page](https://docs.godotengine.org/en/stable/tutorials/scripting/c_sharp/c_sharp_basics.html) goes over the basics for using c# inside godot
+Requirements:
+- .NET 8 SDK or later: https://dotnet.microsoft.com/en-us/download
+- A C# Godot project. [This page](https://docs.godotengine.org/en/stable/tutorials/scripting/c_sharp/c_sharp_basics.html) goes over the basics for using C# in Godot.
 
-The paths below assumes that your new Godot game will share the same parent directory with Mirage.Core. Please adjust the paths as needed.  
-Open a command prompt at the shared parent directory.
-1) Clone repo `git clone git@github.com:James-Frowen/Mirage.Godot.git`
-2) Change directory into your Godot project. `cd godot-game-dir`
-3) Copy `Mirage.Godot/src/Mirage.Godot/Scripts` into your godot project with the following command:  
-   `cp -r ../Mirage.Godot/src/Mirage.Godot/Scripts ./Mirage.Godot/Scripts`  
-5) Include the following changes to your Godot project's main `.csproj`:
- ```
-   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
-    <EnableDynamicLoading>true</EnableDynamicLoading>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="..\Mirage.Godot\src\Mirage.Core\Mirage.Logging\Mirage.Logging.csproj" />
-    <ProjectReference Include="..\Mirage.Godot\src\Mirage.Core\Mirage.SocketLayer\Mirage.SocketLayer.csproj" />
-  </ItemGroup>
-  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
-    <Exec Command="dotnet build ..\Mirage.Godot\src\Mirage.Core\Mirage.CodeGen\Mirage.CodeGen.csproj -c Release" />
-    <Exec Condition=" '$(OS)' == 'Windows_NT' " Command="..\Mirage.Godot\src\Mirage.Core\Mirage.CodeGen\bin\Release\net8.0\Mirage.CodeGen.exe $(TargetPath) -force" />
-    <Exec Condition=" '$(OS)' == 'Unix' " Command="..\Mirage.Godot\src\Mirage.Core\Mirage.CodeGen\bin\Release\net8.0\Mirage.CodeGen $(TargetPath) -force" />
-    <Error Condition="$(ExitCode) == 1" />
-  </Target>
-  <Target Name="PrePublish" BeforeTargets="Publish">
-    <Exec Command="dotnet build ..\Mirage.Godot\src\Mirage.Core\Mirage.CodeGen\Mirage.CodeGen.csproj -c Release" />
-    <Exec Condition=" '$(OS)' == 'Windows_NT' " Command="..\Mirage.Godot\src\Mirage.Core\Mirage.CodeGen\bin\Release\net8.0\Mirage.CodeGen.exe $(PublishDir)$(TargetFileName) $(TargetDir) -force" />
-    <Exec Condition=" '$(OS)' == 'Unix' " Command="..\Mirage.Godot\src\Mirage.Core\Mirage.CodeGen\bin\Release\net8.0\Mirage.CodeGen $(PublishDir)$(TargetFileName) $(TargetDir) -force" />
-    <Error Condition="$(ExitCode) == 1" />
-  </Target>
-</Project>
- ```
+Mirage lives in one place, this repository, and each game includes it as a git submodule. It can sit anywhere in or
+next to the game; the commands below put it in `ThirdParty/Mirage.Godot`. Godot skips it: its root holds a `.gdignore`.
 
-#### Notes
+1) In the game's folder, add the submodule:
+   ```sh
+   git submodule add -b homunculus https://github.com/sandsalamand/Mirage.Godot.git ThirdParty/Mirage.Godot
+   ```
+2) Import Mirage at the end of the game's `.csproj`, before `</Project>`:
+   ```xml
+   <Import Project="ThirdParty/Mirage.Godot/build/Mirage.Godot.targets" />
+   ```
+   It references Mirage.Logging and Mirage.SocketLayer, runs the weaver after every compile, sets `AllowUnsafeBlocks`,
+   and keeps this repository's sources out of the game's compile. `build/Mirage.Godot.targets` lists the options.
+3) Copy Mirage's Godot scripts into the game:
+   ```sh
+   dotnet msbuild YourGame.csproj -t:SyncMirageRuntime
+   ```
+   Godot only loads scripts from inside the project, so they're copied to `Mirage.Godot/Core_Scripts/`. Commit them
+   with the game. Every build checks the copies and fails with `MIRCOPY01` if they differ from the submodule, so
+   change Mirage here, never in a game's copy.
 
-`Mirage.CodeGen.csproj` currently uses reference to `Mirage.Godot.csproj` to find Mirage types, but when running will use the types inside the target csproj.
+Someone cloning the game then needs `git clone --recurse-submodules`, or `git submodule update --init --recursive`
+after a plain clone.
 
-#### Setup commands
+### Updating a game to a newer Mirage
 
-Commands to run steps above (replace `path/to/project` with your project)
 ```sh
-git clone git@github.com:James-Frowen/Mirage.Godot.git
-cd Mirage.Godot
-cp src/Mirage.Godot/Scripts "path/to/project/Mirage.Godot"
-dotnet build src/Mirage.Core/Mirage.CodeGen/Mirage.CodeGen.csproj -o ./CodeGen
+git submodule update --remote ThirdParty/Mirage.Godot
+dotnet msbuild YourGame.csproj -t:SyncMirageRuntime
 ```
-and then add `PostBuild` target manually with path to `CodeGen/CodeGen.exe`
 
-**note:** you may want to exclude the `src/Mirage.Godot/Scripts/Example1` folder when building or it will end up in the Mirage.Godot dll
+Commit the submodule and the copies together. Each game pins its own Mirage commit, so a change made here reaches a
+game only when that game updates.
+
+### Steamworks transport (optional)
+
+`src/Mirage.Godot.Steamworks/Scripts` holds a Steam transport (`SteamworksSocketFactory`, namespace
+`Mirage.SteamworksSocket`). To use it, set the property before the import and sync again:
+
+```xml
+<PropertyGroup>
+  <MirageSteamworks>true</MirageSteamworks>
+</PropertyGroup>
+<Import Project="ThirdParty/Mirage.Godot/build/Mirage.Godot.targets" />
+```
+
+It's copied to `Mirage.Godot/Steamworks/` and checked like the rest. The game supplies what it depends on: a
+Steamworks.NET reference, the [GDTask](https://github.com/fractural/GDTask) addon (`Fractural.Tasks`), the native
+`steam_api` library next to the build, and Steam's initialization (`SteamAPI.InitEx` and `SteamAPI.RunCallbacks`,
+eg in a SteamManager autoload).
 
 ## Code Generation
 
-Mirage.Godot uses Mono.Cecil to modify the c# source code after it is compiled, this allows for features to have high performance and easy to use.
+Mirage.Godot uses Mono.Cecil to modify the compiled game assembly (the weaver), which lets features like RPCs and
+SyncVars be fast and easy to use. `build/Mirage.Godot.targets` runs it after every compile, through
+`src/Mirage.Core/Mirage.CodeGen/build/Mirage.Weaver.targets`: it weaves the assembly in `obj/`, so builds, exports
+and the debugger all see the same woven code. That file lists its options, eg `-p:MirageWeaverEnabled=false`.
 
-To Setup add this code to the default csproj for the godot project
-```xml
-<Target Name="PostBuild" AfterTargets="PostBuildEvent">
-  <Exec Condition=" '$(OS)' == 'Windows_NT' " Command="path/to/Mirage.CodeGen.exe $(TargetPath) -force" />
-  <Exec Condition=" '$(OS)' == 'Unix' " Command="path/to/Mirage.CodeGen $(TargetPath) -force" />
-  <Error Condition="$(ExitCode) == 1" />
-</Target>
-<Target Name="PrePublish" BeforeTargets="Publish">
-  <Exec Condition=" '$(OS)' == 'Windows_NT' " Command="path/to/Mirage.CodeGen.exe $(PublishDir)$(TargetFileName) $(TargetDir) -force" />
-  <Exec Condition=" '$(OS)' == 'Unix' " Command="path/to/Mirage.CodeGen $(PublishDir)$(TargetFileName) $(TargetDir) -force" />
-  <Error Condition="$(ExitCode) == 1" />
-</Target>
-```
-and modify the `Path/To/Mirage.CodeGen.exe ` path to where you built the `Mirage.CodeGen.exe` file.
-
-Note, both targets are required:
-- `TargetPath` works best in editor to ensure code gen changes are applied before running
-- `PublishDir` is needed because `TargetPath` is not the path copied when exporting the build
-
+`Mirage.CodeGen.csproj` references `Mirage.Godot.csproj` to find Mirage types, but when it runs it uses the types
+inside the game's assembly.
 
 ## Development
 

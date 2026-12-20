@@ -1,0 +1,139 @@
+<Project>
+  <!--
+    Copies Mirage's Godot scripts into the game, and checks the copies on every build. Imported by Mirage.Godot.targets.
+
+    Godot only loads scripts from inside res://, and this repository is hidden from Godot (its .gdignore), so a game
+    can't use the scripts where they are. A symlink would need Developer Mode on Windows, so they're copied instead.
+
+    - Every build fails with MIRCOPY01 if a copy differs from its source in this repository.
+    - After updating Mirage, run in the game's folder:  dotnet msbuild <game>.csproj -t:SyncMirageRuntime
+    - Change Mirage here, never in the copies: the next build would fail.
+
+    .uid files are not compared or copied. The copies keep the game's own UIDs, which its scenes reference; Godot creates
+    one for a new script the next time it imports the project. Line endings are ignored, so a Windows checkout with CRLF
+    doesn't count as drift; synced files are written with LF. Sync also deletes a copied file (and its .uid) that is no
+    longer in the source.
+
+    Each MirageScripts item is one folder to copy: Include is the source folder, CopyDir the folder in the game. A game
+    can add its own; folders must not overlap.
+
+    Properties:
+      MirageRuntimeCopyDir       where the runtime goes. Default: Mirage.Godot/Core_Scripts/ in the game.
+      MirageSteamworks           true to also copy the Steamworks transport. Default false.
+      MirageSteamworksCopyDir    where the Steamworks transport goes. Default: Mirage.Godot/Steamworks/ in the game.
+      MirageRuntimeCheck         false to skip the check (eg while editing Mirage, before syncing). Default true.
+  -->
+  <PropertyGroup>
+    <MirageRuntimeCopyDir Condition="'$(MirageRuntimeCopyDir)' == ''">$(MSBuildProjectDirectory)/Mirage.Godot/Core_Scripts/</MirageRuntimeCopyDir>
+    <MirageSteamworksCopyDir Condition="'$(MirageSteamworksCopyDir)' == ''">$(MSBuildProjectDirectory)/Mirage.Godot/Steamworks/</MirageSteamworksCopyDir>
+    <MirageRuntimeCheck Condition="'$(MirageRuntimeCheck)' == ''">true</MirageRuntimeCheck>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <MirageScripts Include="$(MirageGodotDir)src/Mirage.Godot/Scripts/" CopyDir="$(MirageRuntimeCopyDir)" />
+    <MirageScripts Include="$(MirageGodotDir)src/Mirage.Godot.Steamworks/Scripts/" CopyDir="$(MirageSteamworksCopyDir)"
+                   Condition="'$(MirageSteamworks)' == 'true'" />
+  </ItemGroup>
+
+  <UsingTask TaskName="MirageScriptsCopyTask" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <SourceDir ParameterType="System.String" Required="true" />
+      <CopyDir ParameterType="System.String" Required="true" />
+      <ProjectDir ParameterType="System.String" Required="true" />
+      <Sync ParameterType="System.Boolean" />
+      <Differences ParameterType="System.String[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // inline tasks compile against netstandard2.0, which has no Path.GetRelativePath
+        Func<string, string> asDir = d => Path.GetFullPath(d).TrimEnd('/', '\\') + Path.DirectorySeparatorChar;
+
+        // relative path (with /) -> full path, for every file except .uid
+        Func<string, Dictionary<string, string>> list = root =>
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (!Directory.Exists(root))
+                return result;
+            var full = asDir(root);
+            foreach (var file in Directory.EnumerateFiles(full, "*", SearchOption.AllDirectories))
+            {
+                if (!file.EndsWith(".uid", StringComparison.OrdinalIgnoreCase))
+                    result[file.Substring(full.Length).Replace('\\', '/')] = file;
+            }
+            return result;
+        };
+        Func<string, string> normalized = f => File.ReadAllText(f).Replace("\r\n", "\n");
+
+        if (!Directory.Exists(SourceDir))
+        {
+            Log.LogError(null, "MIRCOPY02", null, null, 0, 0, 0, 0,
+                $"The Mirage scripts {SourceDir} don't exist. If Mirage is a git submodule, run: git submodule update --init --recursive");
+            return false;
+        }
+
+        // the copy as the messages name it: relative to the game when it's inside it
+        var copyFull = asDir(CopyDir);
+        var projectFull = asDir(ProjectDir);
+        var shown = (copyFull.StartsWith(projectFull, StringComparison.OrdinalIgnoreCase) ? copyFull.Substring(projectFull.Length) : copyFull)
+            .Replace('\\', '/');
+
+        var source = list(SourceDir);
+        var copy = list(CopyDir);
+        var differences = new List<string>();
+
+        foreach (var pair in source.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            string existing;
+            var state = !copy.TryGetValue(pair.Key, out existing) ? "missing"
+                : normalized(existing) != normalized(pair.Value) ? "differs"
+                : null;
+            if (state == null)
+                continue;
+            differences.Add($"{state}: {shown}{pair.Key}");
+            if (Sync)
+            {
+                var target = Path.Combine(CopyDir, pair.Key);
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                File.WriteAllText(target, normalized(pair.Value));
+            }
+        }
+
+        foreach (var pair in copy.Where(p => !source.ContainsKey(p.Key)).OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            differences.Add($"not in Mirage: {shown}{pair.Key}");
+            if (Sync)
+            {
+                File.Delete(pair.Value);
+                // the script's UID goes with it
+                if (File.Exists(pair.Value + ".uid"))
+                    File.Delete(pair.Value + ".uid");
+            }
+        }
+
+        Differences = differences.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="CheckMirageRuntime"
+          BeforeTargets="CoreCompile"
+          Condition="'$(MirageRuntimeCheck)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <MirageScriptsCopyTask SourceDir="%(MirageScripts.Identity)" CopyDir="%(MirageScripts.CopyDir)" ProjectDir="$(MSBuildProjectDirectory)" Sync="false">
+      <Output TaskParameter="Differences" ItemName="_MirageScriptsDifference" />
+    </MirageScriptsCopyTask>
+    <Error Condition="'@(_MirageScriptsDifference)' != ''" Code="MIRCOPY01"
+           Text="The Mirage scripts copied into the game differ from Mirage (@(_MirageScriptsDifference->Count()) files: @(_MirageScriptsDifference, '; ')). Change Mirage in its own repository, then run: dotnet msbuild $(MSBuildProjectFile) -t:SyncMirageRuntime" />
+  </Target>
+
+  <Target Name="SyncMirageRuntime">
+    <MirageScriptsCopyTask SourceDir="%(MirageScripts.Identity)" CopyDir="%(MirageScripts.CopyDir)" ProjectDir="$(MSBuildProjectDirectory)" Sync="true">
+      <Output TaskParameter="Differences" ItemName="_MirageScriptsDifference" />
+    </MirageScriptsCopyTask>
+    <Message Importance="high" Condition="'@(_MirageScriptsDifference)' == ''" Text="The Mirage scripts in the game already match Mirage." />
+    <Message Importance="high" Condition="'@(_MirageScriptsDifference)' != ''" Text="Synced the Mirage scripts: %(_MirageScriptsDifference.Identity)" />
+  </Target>
+</Project>
