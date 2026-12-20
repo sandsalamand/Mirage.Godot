@@ -5,20 +5,14 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
   </PropertyGroup>
+  <!--
+    Mirage's Godot scripts compile into this project from the Mirage.Godot symlink (to ../Mirage.Godot/Scripts), the
+    libraries are referenced here, and the weaver runs after every compile. A game uses build/Mirage.Godot.targets
+    instead, which does the same with copies of the scripts.
+  -->
   <ItemGroup>
     <ProjectReference Include="..\Mirage.Core\Mirage.Logging\Mirage.Logging.csproj" />
     <ProjectReference Include="..\Mirage.Core\Mirage.SocketLayer\Mirage.SocketLayer.csproj" />
   </ItemGroup>
-  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
-    <Exec Command="dotnet build $(ProjectDir)/../Mirage.Core/Mirage.CodeGen/Mirage.CodeGen.csproj -c Release" />
-    <Exec Condition=" '$(OS)' == 'Windows_NT' " Command="$(ProjectDir)../Mirage.Core/Mirage.CodeGen/bin/Release/net8.0/Mirage.CodeGen.exe $(TargetPath) -force" />
-    <Exec Condition=" '$(OS)' == 'Unix' " Command="$(ProjectDir)../Mirage.Core/Mirage.CodeGen/bin/Release/net8.0/Mirage.CodeGen $(TargetPath) -force" />
-    <Error Condition="$(ExitCode) == 1" />
-  </Target>
-  <Target Name="PrePublish" BeforeTargets="Publish">
-    <Exec Command="dotnet build $(ProjectDir)/../Mirage.Core/Mirage.CodeGen/Mirage.CodeGen.csproj -c Release" />
-    <Exec Condition=" '$(OS)' == 'Windows_NT' " Command="$(ProjectDir)../Mirage.Core/Mirage.CodeGen/bin/Release/net8.0/Mirage.CodeGen.exe $(PublishDir)$(TargetFileName) $(TargetDir) -force" />
-    <Exec Condition=" '$(OS)' == 'Unix' " Command="$(ProjectDir)../Mirage.Core/Mirage.CodeGen/bin/Release/net8.0/Mirage.CodeGen $(PublishDir)$(TargetFileName) $(TargetDir) -force" />
-    <Error Condition="$(ExitCode) == 1" />
-  </Target>
+  <Import Project="..\Mirage.Core\Mirage.CodeGen\build\Mirage.Weaver.targets" />
 </Project>
