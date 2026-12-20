@@ -19,10 +19,6 @@ script = ExtResource("1_lg4te")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.345, 0.2)
 shape = SubResource("BoxShape3D_vy0ck")
 
-[node name="VisibleOnScreenNotifier3D" type="VisibleOnScreenNotifier3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.319082)
-aabb = AABB(-1.2, -1, -1.6714, 2.4, 2, 3.3428)
-
 [node name="NetworkIdentity" type="Node" parent="." node_paths=PackedStringArray("_root")]
 script = ExtResource("3_acypq")
 _root = NodePath("..")
@@ -30,5 +26,3 @@ _root = NodePath("..")
 [node name="NetworkTransform" type="Node" parent="." node_paths=PackedStringArray("_target")]
 script = ExtResource("4_esc6j")
 _target = NodePath("..")
-
-[connection signal="screen_exited" from="VisibleOnScreenNotifier3D" to="." method="OnVisibilityNotifierScreenExited"]

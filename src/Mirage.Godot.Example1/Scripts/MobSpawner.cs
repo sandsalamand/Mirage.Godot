@@ -37,7 +37,6 @@ public partial class MobSpawner : Node
 
     public void OnMobTimerTimeout()
     {
-        return;
         if (!TryGetRandomPlayer(out var player))
             return;
         var identity = player.Identity;
