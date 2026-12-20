@@ -86,17 +86,30 @@ inside the game's assembly.
 
 ## Development
 
-The example use symlinks to include the Mirage.Godot scripts in the 2nd project. 
-
-To clone this repo with those symlinks run as administrator:
+`src/Mirage.Godot.Example1` is the example project, a Godot 4.5 C# project. It compiles Mirage's Godot scripts through
+the symlink `src/Mirage.Godot.Example1/Mirage.Godot` (to `src/Mirage.Godot/Scripts`), so a change to Mirage shows up in
+the example right away. Git creates the symlink by default on Linux and macOS. On Windows it needs Developer Mode or an
+administrator shell, and:
 ```sh
-git clone -c core.symlinks=true git@github.com:James-Frowen/Mirage.Godot.git
+git clone -c core.symlinks=true -b homunculus https://github.com/sandsalamand/Mirage.Godot.git
 ```
 
-If downloading without symlinks (like from zip file) then you will need to manually copy (not move) the files from `src/Mirage.Godot/Scripts` to `src/Mirage.Godot.Example1/Mirage.Godot`
+Without symlinks (eg from a zip file), copy (not move) the files from `src/Mirage.Godot/Scripts` to
+`src/Mirage.Godot.Example1/Mirage.Godot`.
 
-### Codegen 
-when developing the code gen locally you might want to add this step to the start of PostBuild targets so that it will rebuild the codegen project before running it
-```xml
-    <Exec Command="dotnet build $(ProjectDir)/../Mirage.Core/Mirage.CodeGen/Mirage.CodeGen.csproj -c Release" />
-```
+### Running the example
+
+Open `src/Mirage.Godot.Example1/project.godot` in Godot 4.5 (.NET); it builds when you run it, or build it with
+`dotnet build src/Mirage.Godot.Example1`. To play with two windows, enable multiple instances in Debug > Customize Run
+Instances and set it to 2, run, then press Start Host in one window and Start Client in the other (Start Server runs a
+server without a player of its own). The client connects to 127.0.0.1:7777. WASD moves your player.
+
+- `Scenes/World1.tscn`, the main scene: 3D players synced with `NetworkTransform3D`, and mobs the server spawns.
+- `Scenes/World2.tscn`: 2D players with `NetworkTransform2D`. They have no controls, so it only shows spawning.
+- `Example2d/Scenes/World2d.tscn`: a 2D player and cubes the server moves, synced with `SyncPositionSystem`.
+
+### Codegen
+
+The example imports `src/Mirage.Core/Mirage.CodeGen/build/Mirage.Weaver.targets`, like a game: every build builds
+Mirage.CodeGen and weaves the example's assembly, and a change to the weaver recompiles and reweaves it, so working on
+the weaver needs no extra build step.
