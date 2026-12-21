@@ -21,11 +21,14 @@
       MirageRuntimeCopyDir       where the runtime goes. Default: Mirage.Godot/Core_Scripts/ in the game.
       MirageSteamworks           true to also copy the Steamworks transport. Default false.
       MirageSteamworksCopyDir    where the Steamworks transport goes. Default: Mirage.Godot/Steamworks/ in the game.
+      MirageWebSockets           true to also copy the WebSocket transport. Default false.
+      MirageWebSocketsCopyDir    where the WebSocket transport goes. Default: Mirage.Godot/WebSockets/ in the game.
       MirageRuntimeCheck         false to skip the check (eg while editing Mirage, before syncing). Default true.
   -->
   <PropertyGroup>
     <MirageRuntimeCopyDir Condition="'$(MirageRuntimeCopyDir)' == ''">$(MSBuildProjectDirectory)/Mirage.Godot/Core_Scripts/</MirageRuntimeCopyDir>
     <MirageSteamworksCopyDir Condition="'$(MirageSteamworksCopyDir)' == ''">$(MSBuildProjectDirectory)/Mirage.Godot/Steamworks/</MirageSteamworksCopyDir>
+    <MirageWebSocketsCopyDir Condition="'$(MirageWebSocketsCopyDir)' == ''">$(MSBuildProjectDirectory)/Mirage.Godot/WebSockets/</MirageWebSocketsCopyDir>
     <MirageRuntimeCheck Condition="'$(MirageRuntimeCheck)' == ''">true</MirageRuntimeCheck>
   </PropertyGroup>
 
@@ -33,6 +36,8 @@
     <MirageScripts Include="$(MirageGodotDir)src/Mirage.Godot/Scripts/" CopyDir="$(MirageRuntimeCopyDir)" />
     <MirageScripts Include="$(MirageGodotDir)src/Mirage.Godot.Steamworks/Scripts/" CopyDir="$(MirageSteamworksCopyDir)"
                    Condition="'$(MirageSteamworks)' == 'true'" />
+    <MirageScripts Include="$(MirageGodotDir)src/Mirage.Godot.WebSockets/Scripts/" CopyDir="$(MirageWebSocketsCopyDir)"
+                   Condition="'$(MirageWebSockets)' == 'true'" />
   </ItemGroup>
 
   <UsingTask TaskName="MirageScriptsCopyTask" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">

@@ -6,7 +6,7 @@ Video Demo of example project: https://youtu.be/Ty55PZWtsJI
 
 ## Features
 
-- Multiple Transport support. Use built in UDP transport or add your own to work with other services
+- Multiple Transport support. Use built in UDP transport, the optional Steam or WebSocket (browser) transports, or add your own to work with other services
 - RPC calls via attributes
 - SyncVar to sync fields without any extra code
 - Automatic serialization
@@ -74,6 +74,60 @@ Steamworks.NET reference, the [GDTask](https://github.com/fractural/GDTask) addo
 `steam_api` library next to the build, and Steam's initialization (`SteamAPI.InitEx` and `SteamAPI.RunCallbacks`,
 eg in a SteamManager autoload).
 
+### WebSocket transport (optional)
+
+`src/Mirage.Godot.WebSockets/Scripts` holds a WebSocket transport (`WebSocketSocketFactory`, namespace
+`Mirage.WebSockets`), for players in a browser: a web export can't use UDP or Steam. It uses only Godot's own
+`WebSocketPeer` and `TCPServer`, polled on the main thread like the UDP socket (no threads, no JavaScript plugin), so the
+same code runs in a browser (as a client), in desktop builds and on headless servers (as a server or a client). To use
+it, set the property before the import and sync again:
+
+```xml
+<PropertyGroup>
+  <MirageWebSockets>true</MirageWebSockets>
+</PropertyGroup>
+<Import Project="ThirdParty/Mirage.Godot/build/Mirage.Godot.targets" />
+```
+
+It's copied to `Mirage.Godot/WebSockets/`. Add a `WebSocketSocketFactory` node and make it the `SocketFactory` of the
+NetworkManager, NetworkServer and NetworkClient.
+
+- **Addresses.** A server listens on `BindAddress` (`*`: every address, IPv4 only where the OS has no IPv6) and `Port`
+  (7778). `NetworkClient.Connect(address)` takes a full URL, `ws://host:port/path` or `wss://...`, used as it is, or a
+  bare host name or IP address, which becomes `ws://` (`wss://` with `UseTls`) + host + port + `Path`.
+- **TLS.** A page served over https can only open `wss://`. The usual setup is a reverse proxy (nginx, Caddy, a cloud
+  load balancer) that terminates TLS in front of a plain `ws://` server; or give the server `TlsCertificatePath` and
+  `TlsKeyPath` (PEM). `AllowUnsafeTls` lets a client accept a self-signed certificate, for testing only.
+- **No reliable layer.** WebSocket is reliable and ordered, so the factory is a `SocketFactory.ReliableTransport`:
+  NetworkServer and NetworkClient run Peer with `Config.DisableReliableLayer` (`NoReliableConnection`: no acks,
+  resends or fragments). Each tick's messages go out in batches of up to `PacketSize` bytes (16384; every peer must use
+  the same value), one WebSocket message each. Unreliable and notify messages are sent reliably, and every message, on
+  any channel, must fit one packet: `PacketSize - 3` bytes. Both ends of a connection use the same socket, so they agree.
+- **Disconnects are prompt.** A client that disconnects, or whose page closes or process dies, is gone from the server
+  within a tick or two, and so are a server's clients when it stops or dies; Mirage's timeout (`Config.TimeoutDuration`)
+  only matters for a network that drops everything silently. Reasons: the other side's own reason when it disconnected
+  (`RequestedByRemotePeer` for a normal disconnect or a closed page), `DisconnectReason.ConnectionLost`
+  (`ClientStoppedReason.ConnectionLost`) when the connection just ended. Connecting where nothing listens, to a host DNS
+  can't find, or with a failed TLS or WebSocket handshake fails at once with `RejectReason.ConnectFailed`
+  (`ClientStoppedReason.ConnectingFailed`). On the server, `NetworkPlayer.Address` is a `WebSocketEndPoint` with the
+  client's IP address and port (behind a reverse proxy, the proxy's).
+- **Limits.** A connection that doesn't read (a stalled tab) is disconnected, and the reason logged, once
+  `SendBufferSize` (1 MB) is queued for it beyond what the OS took. A server drops TCP connections that haven't finished
+  connecting (WebSocket handshake and Mirage's connect) within `HandshakeTimeout` (5 s), and refuses new ones while
+  `MaxPendingHandshakes` (32) are pending. A browser drops what doesn't fit `ClientReceiveBufferSize` (4 MB) between two
+  frames; the socket notices and disconnects instead of carrying on with messages missing.
+- **Connect time.** Mirage gives up connecting after `Config.MaxConnectAttempts` x `Config.ConnectAttemptInterval`
+  (2.5 s by default), and over WebSocket that includes the TCP, TLS and WebSocket handshakes. That's plenty on a LAN;
+  for players far from the server, raise `MaxConnectAttempts` (the factory's own `ConnectTimeout`, 10 s, applies too).
+- **One socket per Peer.** A server's Peer runs one socket, so Steam and WebSocket players can't join the same server
+  unless it runs a second NetworkServer for the other socket.
+
+On the wire: one binary WebSocket message per Mirage packet, after a 2-byte sequence number the receiver checks (a
+browser drops messages when its buffer is full, and without its reliable layer Mirage would not notice); a side whose
+Mirage disconnects a connection sends the disconnect, waits for the other side to close the WebSocket, and closes it
+itself after 2 s with code 4000 + the disconnect reason (4100 + the reject reason for a rejected connection), so the
+reason gets through even if the packet can't be read. `WebSocketProtocol` in `WebSocketConnection.cs` has the details.
+
 ## Code Generation
 
 Mirage.Godot uses Mono.Cecil to modify the compiled game assembly (the weaver), which lets features like RPCs and
@@ -107,6 +161,12 @@ server without a player of its own). The client connects to 127.0.0.1:7777. WASD
 - `Scenes/World1.tscn`, the main scene: 3D players synced with `NetworkTransform3D`, and mobs the server spawns.
 - `Scenes/World2.tscn`: 2D players with `NetworkTransform2D`. They have no controls, so it only shows spawning.
 - `Example2d/Scenes/World2d.tscn`: a 2D player and cubes the server moves, synced with `SyncPositionSystem`.
+
+### Tests
+
+`src/Mirage.Core/Mirage.SocketLayer.Tests` tests the socket layer without Godot (the reliable layer's resends, and
+`NoReliableConnection` through two Peers): `dotnet test src/Mirage.Core/Mirage.SocketLayer.Tests`. The transports and
+the Godot side are tested by the game that uses this repository, in its headless multi-process harness.
 
 ### Codegen
 

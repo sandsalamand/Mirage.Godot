@@ -21,8 +21,12 @@
       MirageSteamworks           true to also copy the Steamworks transport (Mirage.SteamworksSocket). The game then
                                  needs Steamworks.NET and the GDTask addon (Fractural.Tasks) itself, and the native
                                  steam_api library next to the build; this file adds none of them.
+      MirageWebSockets           true to also copy the WebSocket transport (Mirage.WebSockets, WebSocketSocketFactory):
+                                 browsers can be clients, desktop builds and headless servers servers. It uses only
+                                 Godot's WebSocketPeer and TCPServer.
       MirageRuntimeCopyDir       where the runtime scripts go. Default: Mirage.Godot/Core_Scripts/
       MirageSteamworksCopyDir    where the Steamworks transport goes. Default: Mirage.Godot/Steamworks/
+      MirageWebSocketsCopyDir    where the WebSocket transport goes. Default: Mirage.Godot/WebSockets/
       MirageRuntimeCheck         false to skip the check of the copies.
       MirageWeaverEnabled        false to skip weaving.
   -->
