@@ -40,6 +40,15 @@ namespace Mirage
 
         /// <summary>Disconnect called when server was stopped in host mode</summary>
         HostModeStopped = 7,
+
+        /// <summary>The socket lost the connection to the server without a disconnect from it: the server went away or
+        /// the network dropped the connection. Only sockets that know their connections report it (WebSocket); over UDP
+        /// the same loss ends in <see cref="Timeout"/></summary>
+        ConnectionLost = 10,
+        /// <summary>The socket could not reach the server: nothing listening, host not found, or a failed TLS or
+        /// WebSocket handshake. Only sockets that know their connections report it (WebSocket); over UDP the same failure
+        /// ends in <see cref="ConnectingTimeout"/></summary>
+        ConnectingFailed = 11,
     }
 
 
@@ -55,6 +64,7 @@ namespace Mirage
                 case DisconnectReason.RequestedByRemotePeer: return ClientStoppedReason.RemoteConnectionClosed;
                 case DisconnectReason.RequestedByLocalPeer: return ClientStoppedReason.LocalConnectionClosed;
                 case DisconnectReason.InvalidPacket: return ClientStoppedReason.InvalidPacket;
+                case DisconnectReason.ConnectionLost: return ClientStoppedReason.ConnectionLost;
             }
         }
 
@@ -68,6 +78,7 @@ namespace Mirage
                 case RejectReason.ServerFull: return ClientStoppedReason.ServerFull;
                 case RejectReason.KeyInvalid: return ClientStoppedReason.KeyInvalid;
                 case RejectReason.ClosedByPeer: return ClientStoppedReason.ConnectingCancel;
+                case RejectReason.ConnectFailed: return ClientStoppedReason.ConnectingFailed;
             }
         }
     }
