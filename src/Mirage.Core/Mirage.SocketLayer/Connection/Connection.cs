@@ -55,7 +55,7 @@ namespace Mirage.SocketLayer
 
         public bool Connected => State == ConnectionState.Connected;
 
-        protected Connection(Peer peer, IEndPoint endPoint, IDataHandler dataHandler, Config config, int maxPacketSize, Time time, ILogger logger, Metrics metrics)
+        protected Connection(Peer peer, IEndPoint endPoint, IDataHandler dataHandler, Config config, int maxPacketSize, ITime time, ILogger logger, Metrics metrics)
         {
             _peer = peer;
             _logger = logger;
@@ -134,6 +134,8 @@ namespace Mirage.SocketLayer
                     break;
 
                 case ConnectionState.Connected:
+                    if (sendToOther)
+                        FlushBeforeDisconnect();
                     State = ConnectionState.Disconnected;
                     _disconnectedTracker.OnDisconnect();
                     _peer.OnConnectionDisconnected(this, reason, sendToOther);
@@ -194,6 +196,12 @@ namespace Mirage.SocketLayer
 
         public abstract void FlushBatch();
 
+        /// <summary>
+        /// Called when this side disconnects the connection, before the disconnect command is sent.
+        /// <para>Sends what is batched, if the connection can still deliver it in front of the disconnect.</para>
+        /// </summary>
+        protected virtual void FlushBeforeDisconnect() { }
+
         public abstract void SendReliable(byte[] message, int offset, int length);
         public abstract INotifyToken SendNotify(byte[] packet, int offset, int length);
         public abstract void SendNotify(byte[] packet, int offset, int length, INotifyCallBack callBacks);
@@ -205,17 +213,38 @@ namespace Mirage.SocketLayer
         internal abstract void ReceiveNotifyAck(Packet packet);
         internal abstract void ReceiveReliableFragment(Packet packet);
 
-        protected void HandleReliableBatched(byte[] array, int offset, int packetLength)
+        /// <summary>
+        /// Gives each message of a reliable batch (a 2 byte length before each message) to the data handler, in order.
+        /// </summary>
+        /// <returns>
+        /// false if the batch is malformed: a length, or the message after it, runs past <paramref name="packetLength"/>.
+        /// The messages before it were delivered; the caller should disconnect with <see cref="DisconnectReason.InvalidPacket"/>.
+        /// </returns>
+        protected bool HandleReliableBatched(byte[] array, int offset, int packetLength)
         {
             while (offset < packetLength)
             {
+                // checked before reading: the array is a pooled buffer, so bytes past the packet are an older packet's
+                if (offset + sizeof(ushort) > packetLength)
+                    return MalformedBatch($"{packetLength - offset} byte left where a message length should be");
+
                 var length = ByteUtils.ReadUShort(array, ref offset);
+                if (offset + length > packetLength)
+                    return MalformedBatch($"message length {length} at offset {offset - sizeof(ushort)} runs past the end of the {packetLength} byte packet");
+
                 var message = new ArraySegment<byte>(array, offset, length);
                 offset += length;
 
                 _metrics?.OnReceiveMessageReliable(length);
                 _dataHandler.ReceiveMessage(this, message);
             }
+            return true;
+        }
+
+        private bool MalformedBatch(string what)
+        {
+            if (_logger.Enabled(LogType.Warning)) _logger.Log(LogType.Warning, $"Malformed reliable batch from {this}: {what}. Disconnecting it.");
+            return false;
         }
 
         internal abstract bool IsValidSize(Packet packet);

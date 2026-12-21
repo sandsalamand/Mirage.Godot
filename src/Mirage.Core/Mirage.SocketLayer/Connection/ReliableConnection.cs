@@ -11,7 +11,7 @@ namespace Mirage.SocketLayer
         private readonly AckSystem _ackSystem;
         private readonly Pool<ByteBuffer> _bufferPool;
 
-        internal ReliableConnection(Peer peer, IEndPoint endPoint, IDataHandler dataHandler, Config config, int maxPacketSize, Time time, Pool<ByteBuffer> bufferPool, ILogger logger, Metrics metrics)
+        internal ReliableConnection(Peer peer, IEndPoint endPoint, IDataHandler dataHandler, Config config, int maxPacketSize, ITime time, Pool<ByteBuffer> bufferPool, ILogger logger, Metrics metrics)
             : base(peer, endPoint, dataHandler, config, maxPacketSize, time, logger, metrics)
         {
 
@@ -117,9 +117,10 @@ namespace Mirage.SocketLayer
                 {
                     HandleFragmentedMessage(received);
                 }
-                else
+                else if (!HandleBatchedMessageInPacket(received))
                 {
-                    HandleBatchedMessageInPacket(received);
+                    Disconnect(DisconnectReason.InvalidPacket);
+                    return;
                 }
             }
         }
@@ -160,15 +161,17 @@ namespace Mirage.SocketLayer
             _dataHandler.ReceiveMessage(this, new ArraySegment<byte>(message, 0, messageLength));
         }
 
-        private void HandleBatchedMessageInPacket(AckSystem.ReliableReceived received)
+        /// <returns>false if the batch was malformed</returns>
+        private bool HandleBatchedMessageInPacket(AckSystem.ReliableReceived received)
         {
             var array = received.Buffer.array;
             var packetLength = received.Length;
             var offset = 0;
-            HandleReliableBatched(array, offset, packetLength);
+            var valid = HandleReliableBatched(array, offset, packetLength);
 
             // release buffer after all its message have been handled
             received.Buffer.Release();
+            return valid;
         }
 
         internal override void ReceiveNotifyPacket(Packet packet)

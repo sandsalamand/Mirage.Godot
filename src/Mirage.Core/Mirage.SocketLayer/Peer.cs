@@ -46,7 +46,7 @@ namespace Mirage.SocketLayer
         private readonly IDataHandler _dataHandler;
         private readonly Config _config;
         private readonly int _maxPacketSize;
-        private readonly Time _time;
+        private readonly ITime _time;
         private readonly ConnectKeyValidator _connectKeyValidator;
         private readonly Pool<ByteBuffer> _bufferPool;
         private readonly Dictionary<IEndPoint, Connection> _connections = new Dictionary<IEndPoint, Connection>();
@@ -64,6 +64,12 @@ namespace Mirage.SocketLayer
         private bool _active;
 
         public Peer(ISocket socket, int maxPacketSize, IDataHandler dataHandler, Config config = null, ILogger logger = null, Metrics metrics = null)
+            : this(socket, maxPacketSize, dataHandler, config, logger, metrics, new Time())
+        {
+        }
+
+        /// <param name="time">clock for connecting, keep alive, timeout and disconnect timers (tests pass a fake one)</param>
+        internal Peer(ISocket socket, int maxPacketSize, IDataHandler dataHandler, Config config, ILogger logger, Metrics metrics, ITime time)
         {
             _logger = logger;
             _metrics = metrics;
@@ -71,10 +77,14 @@ namespace Mirage.SocketLayer
             _maxPacketSize = maxPacketSize;
             if (maxPacketSize < AckSystem.MIN_RELIABLE_HEADER_SIZE + 1)
                 throw new ArgumentException($"Max packet size too small for AckSystem header", nameof(maxPacketSize));
+            // checked here, not only when NoReliableConnection is created: on a server that would throw from the receive
+            // loop for every new connection
+            if (_config.DisableReliableLayer && maxPacketSize > NoReliableConnection.MAX_PACKET_SIZE)
+                throw new ArgumentException($"Max packet size can't be over {NoReliableConnection.MAX_PACKET_SIZE} with {nameof(Config.DisableReliableLayer)}: NoReliableConnection writes each message's length in 2 bytes", nameof(maxPacketSize));
 
             _socket = socket ?? throw new ArgumentNullException(nameof(socket));
             _dataHandler = dataHandler ?? throw new ArgumentNullException(nameof(dataHandler));
-            _time = new Time();
+            _time = time ?? throw new ArgumentNullException(nameof(time));
 
             _connectKeyValidator = new ConnectKeyValidator(_config.key);
 
