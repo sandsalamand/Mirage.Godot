@@ -39,6 +39,8 @@ namespace Mirage
 
         /// <summary>
         /// Config for peer, if not set will use default settings
+        /// <para>With a socket that is reliable itself (<see cref="SocketFactory.ReliableTransport"/>), starting sets its
+        /// <see cref="Config.DisableReliableLayer"/>.</para>
         /// </summary>
         public Config PeerConfig { get; set; }
 
@@ -228,6 +230,9 @@ namespace Mirage
             Metrics = EnablePeerMetrics ? new Metrics(MetricsSize) : null;
 
             var config = PeerConfig ?? new Config();
+            // a socket that is reliable and ordered itself needs no reliable layer on top (both ends use the same socket)
+            if (SocketFactory.ReliableTransport)
+                config.DisableReliableLayer = true;
             var maxPacketSize = SocketFactory.MaxPacketSize;
             NetworkWriterPool.Configure(maxPacketSize);
 
