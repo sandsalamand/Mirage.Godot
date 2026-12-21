@@ -453,10 +453,6 @@ namespace Mirage.SocketLayer
             var start = _sentAckablePackets.Read;
             var count = sequencer.Distance(_sentAckablePackets.Write, start);
 
-            // each resend writes a new sequence, keep the distance from read to write under half the sequence space,
-            // past that Sequencer.Distance wraps and acks would no longer be processed
-            var maxResends = (1L << (sequencer.Bits - 1)) - 1 - count;
-
             var nextCheck = float.MaxValue;
             for (uint i = 0; i < count; i++)
             {
@@ -467,7 +463,8 @@ namespace Mirage.SocketLayer
                     continue;
 
                 var reliable = ackable.ReliablePacket;
-                // a packet that was resent has an entry for each sequence it was sent with, only check it at its latest
+                // only check a packet at its latest sequence
+                // (resends remove a packet's older entries, so this is its only one, but check so a packet is never added twice)
                 if (reliable.LastSequence != ackableSequence)
                     continue;
 
@@ -479,34 +476,24 @@ namespace Mirage.SocketLayer
                     continue;
                 }
 
-                // after removing this packet's entries, there must be space for it and the others being resent,
-                // so that SendReliablePacket does not throw (only possible if notify packets filled the buffer, they don't check the limit)
-                var countAfterResend = _sentAckablePackets.Count - reliable.Sequences.Count + _toResend.Count + 1;
-                if (_toResend.Count >= maxResends || countAfterResend > _maxPacketsInSendBufferPerConnection)
-                {
-                    // no space, try again next update
-                    nextCheck = now;
-                    break;
-                }
-
-                RemoveSentEntries(reliable);
-                reliable.TimedResends++;
                 _toResend.Add(reliable);
             }
 
-            // entries removed above might have been at the read index
-            _sentAckablePackets.MoveReadToNextNonEmpty();
-
             // set before resending, SendReliablePacket lowers it to the resent packets' next timeout
             _nextResendCheck = nextCheck;
-            ResendMessages();
+            if (!ResendMessages(timedOut: true))
+            {
+                // no room to resend some of them, try again next update
+                _nextResendCheck = now;
+            }
         }
 
         /// <summary>
-        /// Removes the sent queue entries of a packet that is about to be resent because it timed out.
+        /// Removes the sent queue entries of a packet that is about to be resent.
         /// <para>Once resent, the packet is acked by its new sequence, so each packet only keeps 1 entry.
-        /// Otherwise a peer that stops replying would fill the send buffer with old sequences
-        /// (until <see cref="ThrowIfBufferLimitReached"/> throws when the application sends) long before the connection times out.</para>
+        /// Otherwise every resend would take another slot: a peer that stops replying would fill the send buffer with old sequences
+        /// (until <see cref="ThrowIfBufferLimitReached"/> throws when the application sends) long before the connection times out,
+        /// and resending a run of lost packets when the buffer is nearly full would go over the limit.</para>
         /// <para>If an ack for an old sequence still arrives, it finds no entry and is ignored, the packet is acked when its new sequence is</para>
         /// </summary>
         private void RemoveSentEntries(ReliablePacket reliable)
@@ -516,6 +503,24 @@ namespace Mirage.SocketLayer
                 _sentAckablePackets.RemoveAt(seq);
             }
             reliable.Sequences.Clear();
+        }
+
+        /// <summary>
+        /// Can the packet be resent now without <see cref="SendReliablePacket"/> throwing or acks breaking.
+        /// <para>Checked before <see cref="RemoveSentEntries"/>, so a packet that can't be resent keeps its entries</para>
+        /// </summary>
+        private bool HasRoomToResend(ReliablePacket reliable)
+        {
+            // its entries are removed before it is resent, so a resend leaves the count as it was or lowers it.
+            // There is only no room if notify packets (which don't check the limit) filled the buffer past it
+            if (_sentAckablePackets.Count - reliable.Sequences.Count >= _maxPacketsInSendBufferPerConnection)
+                return false;
+
+            // each resend writes a new sequence, keep the distance from read to write under half the sequence space,
+            // past that Sequencer.Distance wraps and acks would no longer be processed
+            var sequencer = _sentAckablePackets.Sequencer;
+            var distance = sequencer.Distance(_sentAckablePackets.Write, _sentAckablePackets.Read);
+            return distance >= 0 && distance + 1 < (1L << (sequencer.Bits - 1));
         }
 
         private void ThrowIfBufferLimitReached()
@@ -679,7 +684,9 @@ namespace Mirage.SocketLayer
 
             AckMessagesInSentQueue(sequence, mask);
             _sentAckablePackets.MoveReadToNextNonEmpty();
-            ResendMessages();
+            // this runs while receiving, so a lost packet there is no room to resend is skipped, not thrown for.
+            // It keeps its entries, and the next ack that shows it lost, or its resend timeout, resends it
+            ResendMessages(timedOut: false);
         }
         private void AckMessagesInSentQueue(ushort sequence, ulong mask)
         {
@@ -757,14 +764,37 @@ namespace Mirage.SocketLayer
             }
         }
 
-        private void ResendMessages()
+        /// <summary>
+        /// Resends the packets in <see cref="_toResend"/>: found lost by an ack (<see cref="ReliableLost"/>) or timed out (<see cref="ResendTimedOutPackets"/>).
+        /// <para>Each packet's old entries are removed just before it is resent (<see cref="RemoveSentEntries"/>), so resending does not take more of the send buffer.
+        /// A packet there is no room to resend (<see cref="HasRoomToResend"/>) is skipped and keeps its entries, so it can still be acked by them and is found again later</para>
+        /// </summary>
+        /// <param name="timedOut">the packets timed out, back off their next resend timeout</param>
+        /// <returns>false if a packet was skipped</returns>
+        private bool ResendMessages(bool timedOut)
         {
+            var allResent = true;
             foreach (var reliable in _toResend)
             {
+                if (!HasRoomToResend(reliable))
+                {
+                    allResent = false;
+                    continue;
+                }
+
+                RemoveSentEntries(reliable);
+                // a removed entry might have been at the read index
+                _sentAckablePackets.MoveReadToNextNonEmpty();
+
+                // before sending, SendReliablePacket uses it for the next resend time
+                if (timedOut)
+                    reliable.TimedResends++;
+
                 _metrics?.OnResend(reliable.Length);
                 SendReliablePacket(reliable);
             }
             _toResend.Clear();
+            return allResent;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

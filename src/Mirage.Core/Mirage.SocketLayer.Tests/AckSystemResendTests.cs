@@ -7,6 +7,7 @@ namespace Mirage.SocketLayer.Tests
     /// Time based resends of reliable packets (<see cref="Config.TimeBeforeResend"/>).
     /// <para>Without them a lost reliable packet was only resent once the other side acked a later sequence,
     /// so losing the last packets of a burst left the other side stale until the next reliable message was sent.</para>
+    /// <para>Also loss detected resends near <see cref="Config.MaxReliablePacketsInSendBufferPerConnection"/>, which must not throw from inside receive.</para>
     /// </summary>
     public class AckSystemResendTests
     {
@@ -200,7 +201,7 @@ namespace Mirage.SocketLayer.Tests
         [Fact]
         public void PeerNotReplying_ResendsDoNotFillSendBuffer()
         {
-            // room for the 10 packets sent below, plus the extra slots that loss detected resends (which keep their old slot) use once the link works
+            // room for the 10 packets sent below, with some to spare
             var sim = new Simulation(new Config { MaxReliablePacketsInSendBufferPerConnection = 20 });
             var server = sim.Server;
             var client = sim.Client;
@@ -314,6 +315,101 @@ namespace Mirage.SocketLayer.Tests
             Assert.Equal(sentCount, server.Sent.Count(p => p.IsReliable));
             // first send, then resent at 0.4, and its ack arrives at ~1.0, before the next timeout (0.4 + 0.8)
             Assert.All(server.Sent.Where(p => p.IsReliable).GroupBy(p => p.Order), g => Assert.Equal(2, g.Count()));
+        }
+
+        /// <summary>big enough that each message is sent in a packet of its own, small enough not to be fragmented</summary>
+        private const int OnePacketMessageSize = 1000;
+
+        private static ushort[] Orders(int start, int count) => Enumerable.Range(start, count).Select(i => (ushort)i).ToArray();
+
+        [Fact]
+        public void ManyPacketsLost_NearSendBufferLimit_LossDetectedResendsDoNotThrow_AndEverythingIsDeliveredOnceInOrder()
+        {
+            // a loss detected resend used to add a sequence entry and keep the packet's old ones, so resending 40 lost packets
+            // with 69 entries in the send buffer needed 109 slots, and SendReliablePacket threw from inside ReceiveAck
+            const int limit = 100;
+            var sim = new Simulation(new Config { MaxReliablePacketsInSendBufferPerConnection = limit });
+            var server = sim.Server;
+            var client = sim.Client;
+
+            // 90 packets sent at once (90 of the 100 slots), the 40 in the middle lost
+            const int count = 90;
+            var lost = Orders(20, 40);
+            server.Drop = DropFirstSendOf(server, lost);
+            for (var i = 0; i < count; i++)
+                server.SendReliable(Message(i, OnePacketMessageSize));
+            // flushes the last batch
+            sim.Tick();
+            Assert.Equal(count, server.Sent.Count(p => p.IsReliable));
+
+            // the client acks the packets after the gap within a round trip, so the server finds the 40 lost and resends them all in one go
+            sim.RunFor(5);
+            Assert.Equal(Enumerable.Range(0, count), client.Received.Select(Id));
+
+            foreach (var order in Orders(0, count))
+            {
+                var times = server.SendTimes(order);
+                if (lost.Contains(order))
+                {
+                    Assert.Equal(2, times.Count);
+                    // resent because the loss was detected, before the resend timeout (0.4) could resend it
+                    Assert.True(times[1] < 0.3f, $"order {order} resent at {times[1]}");
+                }
+                else
+                {
+                    Assert.Single(times);
+                }
+            }
+
+            // everything was acked: nothing is sent again
+            var sentCount = server.Sent.Count(p => p.IsReliable);
+            sim.RunFor(10);
+            Assert.Equal(sentCount, server.Sent.Count(p => p.IsReliable));
+        }
+
+        [Theory]
+        [InlineData(0.4f)]
+        [InlineData(0f)]
+        public void PacketsLost_WhileNotifyPacketsOverfillSendBuffer_ResendWaitsForRoom_ThenEverythingIsDeliveredOnceInOrder(float timeBeforeResend)
+        {
+            // SendNotify does not check MaxReliablePacketsInSendBufferPerConnection, so notify packets can leave no room to resend a lost reliable packet.
+            // It must then wait, not throw from inside ReceiveAck, and be resent once acks free some room
+            const int limit = 40;
+            var sim = new Simulation(new Config { MaxReliablePacketsInSendBufferPerConnection = limit, TimeBeforeResend = timeBeforeResend });
+            var server = sim.Server;
+            var client = sim.Client;
+
+            // 30 reliable packets, the first 15 lost, then 15 notify packets: 45 entries in a send buffer of 40.
+            // (fewer than the 64 sequences an ack covers, so the client's later acks can ack every packet it got)
+            const int count = 30;
+            var lost = Orders(0, 15);
+            server.Drop = DropFirstSendOf(server, lost);
+            for (var i = 0; i < count; i++)
+                server.SendReliable(Message(i, OnePacketMessageSize));
+            sim.Tick();
+            for (var i = 0; i < 15; i++)
+                server.AckSystem.SendNotify(new byte[10], 0, 10);
+
+            // only the client's first packet arrives for a while: an ack that shows the 15 lost and acks 1 packet, leaving 44 entries
+            const float acksReturnAt = 0.3f;
+            var clientSends = 0;
+            client.Drop = p => sim.Now < acksReturnAt && clientSends++ > 0;
+
+            sim.RunUntil(acksReturnAt);
+            Assert.Equal(1, client.Sent.Count(p => !p.Dropped && p.Time < acksReturnAt));
+            // no room to resend them yet
+            Assert.All(lost, order => Assert.Equal(1, server.SendCount(order)));
+            Assert.Empty(client.Received);
+
+            // the client's empty acks get through again: they free room, and the lost packets are resent and delivered
+            sim.RunFor(5);
+            Assert.Equal(Enumerable.Range(0, count), client.Received.Select(Id));
+            Assert.All(lost, order => Assert.Equal(2, server.SendCount(order)));
+            Assert.All(Orders(15, count - 15), order => Assert.Equal(1, server.SendCount(order)));
+
+            var sentCount = server.Sent.Count(p => p.IsReliable);
+            sim.RunFor(10);
+            Assert.Equal(sentCount, server.Sent.Count(p => p.IsReliable));
         }
     }
 }
