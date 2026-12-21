@@ -119,13 +119,15 @@ namespace Mirage
             ThrowIfActive();
             ThrowIfSocketIsMissing();
 
+            // before anything changes: an address the socket can't use (eg a host name DNS can't find, a malformed URL)
+            // throws here and leaves the client as it was, not stuck Active with no Peer
+            var endPoint = SocketFactory.GetConnectEndPoint(address, port);
+            if (logger.LogEnabled()) logger.Log($"Client connecting to endpoint: {endPoint}");
+
             _connectState = ConnectState.Connecting;
 
             World = new NetworkWorld();
             SyncVarSender = new SyncVarSender();
-
-            var endPoint = SocketFactory.GetConnectEndPoint(address, port);
-            if (logger.LogEnabled()) logger.Log($"Client connecting to endpoint: {endPoint}");
 
             var socket = SocketFactory.CreateClientSocket();
             var maxPacketSize = SocketFactory.MaxPacketSize;
