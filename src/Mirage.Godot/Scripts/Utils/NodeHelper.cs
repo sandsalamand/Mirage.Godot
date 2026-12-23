@@ -131,110 +131,24 @@ namespace Mirage
         }
 
         /// <summary>
-        /// Gets NetworkIdentity in first level of child
+        /// Old lookup. It now uses the one rule every lookup uses: the nearest identity whose Root is the node or one of its
+        /// ancestors (<see cref="NetworkIdentity.FindFor"/>). <paramref name="includeChild"/> is ignored: an identity that is
+        /// a direct child of <paramref name="node"/> with Root unset already has <paramref name="node"/> as its Root.
         /// </summary>
-        /// <typeparam name="T"></typeparam>
-        /// <param name="node"></param>
-        /// <returns></returns>
-        public static NetworkIdentity GetNetworkIdentity(Node node, bool includeChild)
-        {
-            return GetNetworkIdentityInternal(node, includeChild);
-        }
+        [Obsolete("Use NetworkIdentity.FindFor(node), or NetworkIdentity.FindOnRoot(root) for an exact root.")]
+        public static NetworkIdentity GetNetworkIdentity(Node node, bool includeChild) => NetworkIdentity.FindFor(node);
 
-        /// <summary>
-        /// Gets NetworkIdentity in first level of child
-        /// </summary>
-        /// <typeparam name="T"></typeparam>
-        /// <param name="node"></param>
-        /// <returns></returns>
+        /// <inheritdoc cref="GetNetworkIdentity(Node, bool)"/>
+        [Obsolete("Use INetworkNode.Identity, or NetworkIdentity.FindFor(node).")]
         public static NetworkIdentity GetNetworkIdentity<T>(this T node)
             // extension method will show up if the class is INetworkNode
             where T : Node, INetworkNode
-        {
-            return GetNetworkIdentityInternal(node, includeChild: false);
-        }
-
-        private static NetworkIdentity GetNetworkIdentityInternal(Node node, bool includeChild)
-        {
-            NetworkIdentity identity;
-            var found = TryGetParent<NetworkIdentity>(node, includeSiblings: true, out identity)
-                || (includeChild && TryGetChild(node, out identity));
-
-            if (logger.LogEnabled())
-            {
-                if (found)
-                    logger.Log($"Found {identity}");
-                else
-                    logger.Log($"Failed to find NetworkIdentity");
-            }
-            return identity;
-        }
-
-
-        public static INetworkNode[] FindNetworkBehaviours(NetworkIdentity identity)
-        {
-            // we write component index as byte
-            // check if components are in byte.MaxRange just to be 100% sure that we avoid overflows
-            return FindNetworkBehaviours(identity.Root, byte.MaxValue);
-        }
+            => NetworkIdentity.FindFor(node);
 
         /// <summary>
-        /// Finds all NetworkBehaviours in child nodes, and then removes any that belong to another NetworkIdentity from the components array
-        /// <para>
-        ///     If there are nested NetworkIdentities then Behaviour that belong to those Identities will be found by GetComponentsInChildren if the child object is added
-        ///     before the Array is intialized. This method will check each Behaviour to make sure that the Identity is the same as the current Identity, and if it is not
-        ///     remove it from the array.
-        /// </para>
+        /// The network nodes of <paramref name="identity"/>, collected with the same rule the runtime uses.
         /// </summary>
-        /// <param name="components"></param>
-        public static INetworkNode[] FindNetworkBehaviours(Node searchRoot, int maxAllowed)
-        {
-            var found = FindNetworkBehavioursInternal<INetworkNode>(searchRoot, maxAllowed);
-            return found.ToArray();
-        }
-
-        /// <summary>
-        /// Finds all NetworkBehaviours in child nodes, and then removes any that belong to another NetworkIdentity from the components array
-        /// <para>
-        ///     If there are nested NetworkIdentities then Behaviour that belong to those Identities will be found by GetComponentsInChildren if the child object is added
-        ///     before the Array is intialized. This method will check each Behaviour to make sure that the Identity is the same as the current Identity, and if it is not
-        ///     remove it from the array.
-        /// </para>
-        /// </summary>
-        /// <param name="components"></param>
-        public static List<T> FindNetworkBehavioursInternal<T>(Node searchRoot, int maxAllowed) where T : class
-        {
-            var found = GetAllChild<T>(searchRoot);
-
-            // start at last so we can remove from end of array instead of start
-            for (var i = found.Count - 1; i >= 0; i--)
-            {
-                var item = found[i];
-                // get the identity that the node will be using itself
-                var identity = GetNetworkIdentityInternal((Node)(object)item, false);
-                if (identity == null)
-                {
-                    logger.LogError($"Child node {item} found not find its NetworkIdentity");
-                    found.RemoveAt(i);
-                }
-                else if (identity.Root != searchRoot)
-                {
-                    if (logger.LogEnabled()) logger.Log($"Child node {item} had different NetworkIdentity. SearchRoot:{searchRoot},  Child field:{identity}");
-                    found.RemoveAt(i);
-                }
-            }
-
-            if (found.Count > maxAllowed)
-                throw new InvalidOperationException("Only 255 NetworkBehaviours are allowed per GameObject.");
-
-            if (logger.LogEnabled())
-            {
-                var list = found.Select(x => $"- {x}");
-                logger.Log($"Found {found.Count} children: {string.Join("\n", list)}");
-            }
-
-            return found;
-        }
+        public static INetworkNode[] FindNetworkBehaviours(NetworkIdentity identity) => identity.NetworkBehaviours;
     }
 }
 

@@ -40,10 +40,24 @@ namespace Mirage.Weaver
             try
             {
                 var module = assembly.MainModule;
-                if (module.HasGeneratedClass())
+                var stamp = WeaverStamp.Read(assembly);
+                if (stamp != null || module.HasGeneratedClass())
                 {
-                    logger.Warning("GeneratedClass already exists. stopping weaver. (this normally happens if weaver runs on the same DLL more than once");
-                    return ResultType.NoChanges;
+                    // the in-place weave in MSBuild skips assemblies it already wove, so this only happens when the
+                    // incremental marker was lost. Same weaver build: nothing to do. Different build: the output would be
+                    // woven twice (or by an old weaver), so ask for a rebuild instead of guessing.
+                    if (stamp == WeaverStamp.Current)
+                        return ResultType.NoChanges;
+
+                    var by = stamp == null ? "an older Mirage weaver" : $"a different Mirage weaver build ({stamp})";
+                    logger.Report(DiagnosticMessage.Type.Error, DiagnosticCodes.AlreadyWovenByOtherWeaver,
+                        $"{compiledAssembly.Name} was already woven by {by}. Rebuild the project so the weaver gets fresh compiler output.", null, null);
+                    return ResultType.Failed;
+                }
+
+                using (timer.Sample("RuntimeContract"))
+                {
+                    RuntimeContract.Check(module, logger);
                 }
 
                 readers = new Readers(module, logger);
@@ -69,7 +83,7 @@ namespace Mirage.Weaver
                 {
                     foreach (var foundType in foundTypes)
                     {
-                        if (foundType.IsNetworkBehaviour)
+                        if (foundType.IsNetworkNode)
                             modified |= WeaveNetworkBehavior(foundType);
                     }
                 }
@@ -87,13 +101,13 @@ namespace Mirage.Weaver
                     }
                 }
 
+                WeaverStamp.Write(assembly);
                 return ResultType.Success;
             }
             catch (Exception e)
             {
-                logger.Error("Exception :" + e);
-                // write line too because the error about doesn't show stacktrace
-                Console.WriteLine("[WeaverException] :" + e);
+                // a bug in the weaver, not in user code. The message includes the stack trace (folded to one line by the formatter)
+                logger.Report(DiagnosticMessage.Type.Error, DiagnosticCodes.InternalError, $"Mirage weaver crashed on {compiledAssembly.Name}: {e}", null, null);
                 return ResultType.Failed;
             }
             finally
@@ -109,15 +123,21 @@ namespace Mirage.Weaver
                 var foundTypes = new List<FoundType>();
                 foreach (var type in module.Types)
                 {
-                    ProcessType(type, foundTypes);
-
-                    foreach (var nested in type.NestedTypes)
-                    {
-                        ProcessType(nested, foundTypes);
-                    }
+                    ProcessTypeAndNested(type, foundTypes);
                 }
 
                 return foundTypes;
+            }
+        }
+
+        private void ProcessTypeAndNested(TypeDefinition type, List<FoundType> foundTypes)
+        {
+            ProcessType(type, foundTypes);
+
+            // nested types at any depth, eg Outer.Middle.MyBehaviour
+            foreach (var nested in type.NestedTypes)
+            {
+                ProcessTypeAndNested(nested, foundTypes);
             }
         }
 
@@ -145,7 +165,12 @@ namespace Mirage.Weaver
                 parent = parent.TryResolveParent();
             }
 
-            foundTypes.Add(new FoundType(type, isNetworkBehaviour, isMonoBehaviour));
+            // Any Godot Node class that implements INetworkNode is woven like a NetworkBehaviour (RigidBody2D, CharacterBody2D,
+            // Area2D, Node2D, ...). NetworkBehaviour itself is excluded: it implements the interfaces by hand.
+            var isNetworkNode = isNetworkBehaviour
+                || (isMonoBehaviour && !type.Is<NetworkBehaviour>() && type.Implements<INetworkNode>());
+
+            foundTypes.Add(new FoundType(type, isNetworkNode, isMonoBehaviour));
         }
 
         private bool WeaveNetworkBehavior(FoundType foundType)
@@ -160,12 +185,22 @@ namespace Mirage.Weaver
                 if (NetworkBehaviourProcessor.WasProcessed(behaviour)) { continue; }
 
                 modified |= new NetworkBehaviourProcessor(behaviour, readers, writers, propertySiteProcessor, logger).Process();
+
+                // The first class in the chain that implements INetworkNode without deriving from NetworkBehaviour gets
+                // what NetworkBehaviour would have given it as a base class. Done right after that class is processed and
+                // before its derived classes, so they can override its methods and call base.
+                if (NetworkNodeRootProcessor.IsInterfaceRoot(behaviour))
+                {
+                    new NetworkNodeRootProcessor(behaviour, logger).Process();
+                    modified = true;
+                }
             }
             return modified;
         }
 
         /// <summary>
-        /// Returns all base types that are between the type and NetworkBehaviour
+        /// Returns all base types that are between the type and NetworkBehaviour,
+        /// or between the type and the first base class that is not a network node in this module (eg RigidBody2D)
         /// </summary>
         /// <param name="foundType"></param>
         /// <returns></returns>
@@ -173,10 +208,17 @@ namespace Mirage.Weaver
         {
             var behaviourClasses = new List<TypeDefinition>();
 
+            var module = foundType.TypeDefinition.Module;
             var type = foundType.TypeDefinition;
             while (type != null)
             {
                 if (type.Is<NetworkBehaviour>())
+                {
+                    break;
+                }
+
+                // engine types, other assemblies and classes that are not network nodes are not woven
+                if (type.Module != module || !type.Implements<INetworkNode>())
                 {
                     break;
                 }
@@ -194,16 +236,16 @@ namespace Mirage.Weaver
         public readonly TypeDefinition TypeDefinition;
 
         /// <summary>
-        /// Is Derived From NetworkBehaviour
+        /// Derived from NetworkBehaviour, or a Godot Node class that implements INetworkNode
         /// </summary>
-        public readonly bool IsNetworkBehaviour;
+        public readonly bool IsNetworkNode;
 
         public readonly bool IsMonoBehaviour;
 
-        public FoundType(TypeDefinition typeDefinition, bool isNetworkBehaviour, bool isMonoBehaviour)
+        public FoundType(TypeDefinition typeDefinition, bool isNetworkNode, bool isMonoBehaviour)
         {
             TypeDefinition = typeDefinition;
-            IsNetworkBehaviour = isNetworkBehaviour;
+            IsNetworkNode = isNetworkNode;
             IsMonoBehaviour = isMonoBehaviour;
         }
 

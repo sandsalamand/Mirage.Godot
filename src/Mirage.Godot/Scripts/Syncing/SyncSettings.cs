@@ -41,18 +41,51 @@ namespace Mirage
             UpdateTime(Interval, Timing, ref nextSyncTime, now);
         }
 
+        /// <summary>
+        /// Tolerance for <see cref="IsTimeToSync"/>, in seconds. Frame time is a float: with a tick-based clock
+        /// (tick * 1/60), <c>now >= last + 0.1f</c> missed by one ulp about a third of the time, so an interval of 0.1
+        /// slipped a whole tick (9.55 syncs per second instead of 10).
+        /// </summary>
+        public const float TIME_EPSILON = 0.0005f;
+
+        /// <summary>
+        /// True if a node whose next sync time is <paramref name="nextSyncTime"/> may sync at <paramref name="now"/>.
+        /// <para>
+        /// Also true if <paramref name="nextSyncTime"/> is more than two intervals ahead of <paramref name="now"/>.
+        /// <see cref="UpdateTime(float, SyncTiming, ref float, float)"/> never sets it more than one interval ahead, so
+        /// that can only come from an earlier clock (each session's clock starts at 0 again), and it would hold back
+        /// every change until the new clock caught up. The sync that follows brings it back to at most one interval
+        /// ahead.
+        /// </para>
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsTimeToSync(float now, float nextSyncTime, float interval)
+        {
+            return now + TIME_EPSILON >= nextSyncTime
+                || nextSyncTime > now + 2f * Math.Max(interval, 0f) + TIME_EPSILON;
+        }
+
         public static void UpdateTime(float interval, SyncTiming timing, ref float nextSyncTime, float now)
         {
             switch (timing)
             {
                 case SyncTiming.Variable:
-                    // atlesat Interval before next sync 
+                    // atlesat Interval before next sync
                     nextSyncTime = now + interval;
                     break;
                 case SyncTiming.Fixed:
                     // just add Interval, so that it syncs 1/Interval times per second
                     // see SyncTiming.Fixed for example
                     nextSyncTime += interval;
+                    // after an idle period nextSyncTime is far in the past: without this the node synced on every update
+                    // until it caught up (a burst of one sync per frame)
+                    if (nextSyncTime + interval < now)
+                        nextSyncTime = now + interval;
+                    // and never more than one interval ahead: one that is (from an earlier clock, or from updates without a
+                    // sync) is due by IsTimeToSync's stale rule, and adding one interval per sync kept it ahead, so the
+                    // node synced on every update until the clock caught up
+                    else if (nextSyncTime > now + interval)
+                        nextSyncTime = now + interval;
                     break;
                 default:
                 case SyncTiming.NoInterval:
@@ -124,7 +157,7 @@ namespace Mirage
                 return true;
 
             // no owner, then use ObserverWriter
-            if (identity.Owner == null)
+            if (identity.OwnerPlayer == null)
                 return true;
 
             return false;

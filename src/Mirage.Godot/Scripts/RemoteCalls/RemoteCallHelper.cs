@@ -28,10 +28,12 @@ namespace Mirage.RemoteCalls
                 {
                     counts[i] = withRpc.GetRpcCount();
                     totalCount += counts[i];
-
-                    if (i > 0)
-                        IndexOffset[i] = IndexOffset[i - 1] + counts[i - 1];
                 }
+
+                // every node gets an offset, also one without RPCs (its count is 0). Computing it only for
+                // INetworkNodeWithRpc nodes left the next node's offset at 0, so its RPC indexes collided with the first node's.
+                if (i > 0)
+                    IndexOffset[i] = IndexOffset[i - 1] + counts[i - 1];
             }
 
             RemoteCalls = new RemoteCall[totalCount];
@@ -65,20 +67,22 @@ namespace Mirage.RemoteCalls
         {
             async Task Wrapper(INetworkNode obj, NetworkReader reader, NetworkPlayer senderPlayer, int replyId)
             {
-                /// invoke the serverRpc and send a reply message
-                var result = await func(obj, reader, senderPlayer, replyId);
-
-                using (var writer = NetworkWriterPool.GetWriter())
+                // invoke the rpc and send its result back. The arguments are read from the reader before the
+                // first await, while it is still valid.
+                T result;
+                try
                 {
-                    writer.Write(result);
-                    var serverRpcReply = new RpcReply
-                    {
-                        ReplyId = replyId,
-                        Payload = writer.ToArraySegment()
-                    };
-
-                    senderPlayer.Send(serverRpcReply);
+                    result = await func(obj, reader, senderPlayer, replyId);
                 }
+                catch (Exception e)
+                {
+                    // still reply, so the caller's task fails instead of waiting forever
+                    logger.LogError($"{name} threw, replying with a failure: {e}");
+                    RpcHandler.SendFailure(senderPlayer, replyId, $"{name} threw {e.GetType().Name}: {e.Message}");
+                    return;
+                }
+
+                RpcHandler.SendResult(senderPlayer, replyId, result);
             }
 
             void CmdWrapper(INetworkNode obj, NetworkReader reader, NetworkPlayer senderPlayer, int replyId)

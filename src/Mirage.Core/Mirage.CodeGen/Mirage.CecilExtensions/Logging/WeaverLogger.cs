@@ -10,6 +10,13 @@ namespace Mirage.CodeGen
         public Type DiagnosticType;
         public string MessageData;
 
+        /// <summary>MIRxxxx code, see <see cref="DiagnosticCodes"/></summary>
+        public string Code;
+        /// <summary>Source location, null when none could be found (eg no symbols)</summary>
+        public SequencePoint SequencePoint;
+        /// <summary>Member the message is about, for the "[at ...]" suffix</summary>
+        public string Member;
+
         public enum Type
         {
             Error,
@@ -31,53 +38,29 @@ namespace Mirage.CodeGen
             EnableTrace = enableTrace;
         }
 
-        public void Error(string message)
-        {
-            AddMessage(message, null, DiagnosticMessage.Type.Error);
-        }
+        public void Error(string message) => Report(DiagnosticMessage.Type.Error, DiagnosticCodes.UserError, message, null, null);
+        public void Error(string message, MemberReference mr) => Report(DiagnosticMessage.Type.Error, DiagnosticCodes.UserError, message, mr, null);
+        public void Error(string message, MemberReference mr, SequencePoint sequencePoint) => Report(DiagnosticMessage.Type.Error, DiagnosticCodes.UserError, message, mr, sequencePoint);
+        public void Error(string message, MethodDefinition md) => Report(DiagnosticMessage.Type.Error, DiagnosticCodes.UserError, message, md, null);
 
-        public void Error(string message, MemberReference mr)
-        {
-            Error($"{message} (at {mr})");
-        }
+        public void Warning(string message) => Report(DiagnosticMessage.Type.Warning, DiagnosticCodes.Warning, message, null, null);
+        public void Warning(string message, MemberReference mr) => Report(DiagnosticMessage.Type.Warning, DiagnosticCodes.Warning, message, mr, null);
+        public void Warning(string message, MemberReference mr, SequencePoint sequencePoint) => Report(DiagnosticMessage.Type.Warning, DiagnosticCodes.Warning, message, mr, sequencePoint);
+        public void Warning(string message, MethodDefinition md) => Report(DiagnosticMessage.Type.Warning, DiagnosticCodes.Warning, message, md, null);
 
-        public void Error(string message, MemberReference mr, SequencePoint sequencePoint)
+        public void Report(DiagnosticMessage.Type type, string code, string message, MemberReference mr, SequencePoint sequencePoint)
         {
-            AddMessage($"{message} (at {mr})", sequencePoint, DiagnosticMessage.Type.Error);
-        }
+            // previously the sequence point was dropped here, so errors had no file or line
+            if (sequencePoint == null || sequencePoint.IsHidden)
+                sequencePoint = SourceLocator.Find(mr);
 
-        public void Error(string message, MethodDefinition md)
-        {
-            Error(message, md, md.DebugInformation.SequencePoints.FirstOrDefault());
-        }
-
-
-        public void Warning(string message)
-        {
-            AddMessage($"{message}", null, DiagnosticMessage.Type.Warning);
-        }
-
-        public void Warning(string message, MemberReference mr)
-        {
-            Warning($"{message} (at {mr})");
-        }
-
-        public void Warning(string message, MemberReference mr, SequencePoint sequencePoint)
-        {
-            AddMessage($"{message} (at {mr})", sequencePoint, DiagnosticMessage.Type.Warning);
-        }
-
-        public void Warning(string message, MethodDefinition md)
-        {
-            Warning(message, md, md.DebugInformation.SequencePoints.FirstOrDefault());
-        }
-
-        private void AddMessage(string message, SequencePoint sequencePoint, DiagnosticMessage.Type diagnosticType)
-        {
             _diagnostics.Add(new DiagnosticMessage
             {
-                DiagnosticType = diagnosticType,
-                MessageData = message
+                DiagnosticType = type,
+                Code = code,
+                MessageData = message,
+                SequencePoint = sequencePoint,
+                Member = mr?.ToString(),
             });
         }
     }

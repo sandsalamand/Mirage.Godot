@@ -44,11 +44,12 @@ namespace Mirage.Weaver.NetworkBehaviours
         protected abstract void AddParameters();
         protected abstract void AddLocals();
 
-        protected virtual void WriteBaseCall()
+        /// <returns>true if a base call was written</returns>
+        protected virtual bool WriteBaseCall()
         {
             var baseMethod = _typeDefinition.BaseType.GetMethodInBaseType(MethodName);
             if (baseMethod == null)
-                return;
+                return false;
 
             // load base.
             Worker.Append(Worker.Create(OpCodes.Ldarg_0));
@@ -59,6 +60,7 @@ namespace Mirage.Weaver.NetworkBehaviours
             }
             // call base method
             Worker.Append(Worker.Create(OpCodes.Call, _module.ImportReference(baseMethod)));
+            return true;
         }
 
         public MethodDefinition GetManualOverride()

@@ -12,11 +12,20 @@ namespace Mirage
         private readonly bool _disconnectOnException;
         private readonly bool _rethrowException = false;
         private readonly IObjectLocator _objectLocator;
+        private readonly bool _disconnectUnauthenticated;
 
         internal readonly Dictionary<int, Handler> _messageHandlers = new Dictionary<int, Handler>();
 
-        public MessageHandler(IObjectLocator objectLocator, bool disconnectOnException, bool rethrowException = false)
+        /// <param name="disconnectUnauthenticated">
+        /// Whether a message from an unauthenticated sender disconnects it (true, the server's side), or is dropped (false,
+        /// a client's side: the sender is the server, which the client trusts). A client can receive an unreliable message
+        /// before the server's <see cref="AuthSuccessMessage"/>: reliable messages wait for the end-of-tick batch flush,
+        /// unreliable ones go out at once (and either can be lost and arrive late), so one sent in the tick a client is
+        /// authenticated overtakes it. Disconnecting for that would make the client leave a server that did nothing wrong.
+        /// </param>
+        public MessageHandler(IObjectLocator objectLocator, bool disconnectOnException, bool rethrowException = false, bool disconnectUnauthenticated = true)
         {
+            _disconnectUnauthenticated = disconnectUnauthenticated;
             _disconnectOnException = disconnectOnException;
             _objectLocator = objectLocator;
             _rethrowException = rethrowException;
@@ -89,6 +98,21 @@ namespace Mirage
                 try
                 {
                     var msgType = MessagePacker.UnpackId(networkReader);
+
+                    // A handler that disconnects (an exception with DisconnectOnException, a handler that disconnects on
+                    // purpose, or the server disconnecting the sender) doesn't stop the rest of the batch it came in. By
+                    // then the session's objects, pending calls and scene state are cleaned up, so those messages are dropped
+                    // here instead of reaching handlers that would throw, warn or act on what is gone.
+                    if (player.IsDisconnected)
+                    {
+                        if (logger.LogEnabled())
+                        {
+                            var name = MessagePacker.MessageTypes.TryGetValue(msgType, out var type) ? type.Name : $"id {msgType}";
+                            logger.Log($"Dropping {name} from {player}: the connection has closed");
+                        }
+                        return;
+                    }
+
                     InvokeHandler(player, msgType, networkReader);
                 }
                 catch (Exception e)
@@ -155,6 +179,14 @@ namespace Mirage
                 // we know msgType is found (because we have hanlder), so we dont need if check for tryGet
                 MessagePacker.MessageTypes.TryGetValue(msgType, out var type);
                 logger.Log($"Unauthenticated Message {type} received from {player}, player is not Authenticated so handler will not be invoked");
+            }
+
+            if (!_disconnectUnauthenticated)
+            {
+                // a client: an unreliable message that overtook AuthSuccessMessage (see the constructor). Unreliable may be
+                // dropped anyway, so drop it.
+                if (logger.LogEnabled()) logger.Log($"Dropping message id {msgType} from {player}: it arrived before authentication finished");
+                return false;
             }
 
             logger.LogError("Disconnecting Unauthenticated player");

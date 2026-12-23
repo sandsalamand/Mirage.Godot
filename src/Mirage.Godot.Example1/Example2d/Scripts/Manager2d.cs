@@ -18,7 +18,7 @@ namespace Example2d
             var clone = prefab.Instantiate();
             GetTree().Root.AddChild(clone);
 
-            var identity = NodeHelper.GetNetworkIdentity(clone, true);
+            var identity = NetworkIdentity.GetFromPrefabInstance(clone, prefab.ResourcePath);
             identity.PrefabHash = PrefabHashHelper.GetPrefabHash(prefab);
             return identity;
         }

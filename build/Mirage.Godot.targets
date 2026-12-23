@@ -1,0 +1,53 @@
+<Project>
+  <!--
+    Everything a Godot C# game needs to use Mirage.Godot from this repository. Add the repository to the game (as a git
+    submodule, eg in ThirdParty/Mirage.Godot), then import this file at the end of the game's csproj:
+
+      <Import Project="ThirdParty/Mirage.Godot/build/Mirage.Godot.targets" />
+
+    and run once in the game's folder, to copy Mirage's Godot scripts into the game:
+
+      dotnet msbuild <game>.csproj -t:SyncMirageRuntime
+
+    It:
+      - keeps this repository's sources out of the game's compile (default globs pick them up when it's inside the game);
+      - sets AllowUnsafeBlocks, which Mirage's scripts need;
+      - references Mirage.Logging and Mirage.SocketLayer;
+      - weaves the game assembly after compiling (Mirage.Weaver.targets, its options are there);
+      - copies Mirage's Godot scripts into the game and checks the copies on every build (MirageScripts.targets, its
+        options are there). Godot itself skips this repository: its root holds a .gdignore.
+
+    Properties to set before the import, all optional:
+      MirageSteamworks           true to also copy the Steamworks transport (Mirage.SteamworksSocket). The game then
+                                 needs Steamworks.NET and the GDTask addon (Fractural.Tasks) itself, and the native
+                                 steam_api library next to the build; this file adds none of them.
+      MirageWebSockets           true to also copy the WebSocket transport (Mirage.WebSockets, WebSocketSocketFactory):
+                                 browsers can be clients, desktop builds and headless servers servers. It uses only
+                                 Godot's WebSocketPeer and TCPServer.
+      MirageRuntimeCopyDir       where the runtime scripts go. Default: Mirage.Godot/Core_Scripts/
+      MirageSteamworksCopyDir    where the Steamworks transport goes. Default: Mirage.Godot/Steamworks/
+      MirageWebSocketsCopyDir    where the WebSocket transport goes. Default: Mirage.Godot/WebSockets/
+      MirageRuntimeCheck         false to skip the check of the copies.
+      MirageWeaverEnabled        false to skip weaving.
+  -->
+  <PropertyGroup>
+    <MirageGodotDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</MirageGodotDir>
+    <!-- Mirage's scripts compile into the game and use unsafe code -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="$(MirageGodotDir)**" />
+    <None Remove="$(MirageGodotDir)**" />
+    <Content Remove="$(MirageGodotDir)**" />
+    <EmbeddedResource Remove="$(MirageGodotDir)**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(MirageGodotDir)src/Mirage.Core/Mirage.Logging/Mirage.Logging.csproj" />
+    <ProjectReference Include="$(MirageGodotDir)src/Mirage.Core/Mirage.SocketLayer/Mirage.SocketLayer.csproj" />
+  </ItemGroup>
+
+  <Import Project="$(MirageGodotDir)src/Mirage.Core/Mirage.CodeGen/build/Mirage.Weaver.targets" />
+  <Import Project="$(MSBuildThisFileDirectory)MirageScripts.targets" />
+</Project>

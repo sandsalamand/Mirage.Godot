@@ -38,7 +38,10 @@ namespace Mirage.RemoteCalls
             var index = behaviour.Identity.RemoteCallCollection.GetIndexOffset(behaviour) + relativeIndex;
             Validate(behaviour, index);
 
-            (var task, var id) = behaviour.Identity.ServerObjectManager._rpcHandler.CreateReplyTask<T>();
+            player = GetTarget(behaviour, player);
+
+            var rpc = behaviour.Identity.RemoteCallCollection.GetAbsolute(index);
+            (var task, var id) = behaviour.Identity.ServerObjectManager._rpcHandler.CreateReplyTask<T>(player, behaviour.Identity, $"ClientRpc {rpc.Name}");
             var message = new RpcWithReplyMessage
             {
                 NetId = behaviour.Identity.NetId,
@@ -46,8 +49,6 @@ namespace Mirage.RemoteCalls
                 ReplyId = id,
                 Payload = writer.ToArraySegment()
             };
-
-            player = GetTarget(behaviour, player);
 
             // reply rpcs are always reliable
             player.Send(message, Channel.Reliable);
@@ -59,7 +60,7 @@ namespace Mirage.RemoteCalls
         {
             // player parameter is optional. use owner if null
             if (player == null)
-                player = behaviour.Identity.Owner;
+                player = behaviour.Identity.OwnerPlayer;
 
             // if still null throw to give useful error
             if (player == null)
@@ -96,8 +97,9 @@ namespace Mirage.RemoteCalls
         /// <param name="behaviour"></param>
         /// <param name="target"></param>
         /// <param name="player">player used for RpcTarget.Player</param>
+        /// <param name="excludeOwner">value of <see cref="ClientRpcAttribute.excludeOwner"/>, only used for RpcTarget.Observers</param>
         /// <returns></returns>
-        public static bool ShouldInvokeLocally(INetworkNode behaviour, RpcTarget target, NetworkPlayer player)
+        public static bool ShouldInvokeLocally(INetworkNode behaviour, RpcTarget target, NetworkPlayer player, bool excludeOwner)
         {
             // not server? error
             if (!behaviour.Identity.IsServer)
@@ -113,9 +115,12 @@ namespace Mirage.RemoteCalls
             switch (target)
             {
                 case RpcTarget.Observers:
+                    // same rule as SendToObservers(excludeOwner): the host player is skipped if it owns the object
+                    if (excludeOwner && IsLocalPlayerTarget(behaviour, behaviour.Identity.OwnerPlayer))
+                        return false;
                     return IsLocalPlayerObserver(behaviour);
                 case RpcTarget.Owner:
-                    return IsLocalPlayerTarget(behaviour, behaviour.Identity.Owner);
+                    return IsLocalPlayerTarget(behaviour, behaviour.Identity.OwnerPlayer);
                 case RpcTarget.Player:
                     return IsLocalPlayerTarget(behaviour, player);
             }

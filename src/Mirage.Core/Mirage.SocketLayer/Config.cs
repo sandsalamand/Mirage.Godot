@@ -79,6 +79,17 @@ namespace Mirage.SocketLayer
         public int EmptyAckLimit = 8;
 
         /// <summary>
+        /// How long a sent reliable packet can go without being acked before it is sent again
+        /// <para>Without this, a lost reliable packet is only resent once the other side acks a later packet,
+        /// so if the last packets of a burst are lost they are not resent until another reliable message is sent to that connection.</para>
+        /// <para>Should be longer than round trip time + <see cref="TimeBeforeEmptyAck"/> + a frame on each side, otherwise packets that were not lost are resent.
+        /// Resending a packet that was not lost only costs bandwidth, the receiver drops the duplicate.</para>
+        /// <para>Each time a packet is resent this way, its next timeout is doubled, up to 8 times this value, so that a peer that has stopped replying is not flooded.</para>
+        /// <para>Set to 0 or less to disable, and only resend when the other side acks a later packet.</para>
+        /// </summary>
+        public float TimeBeforeResend = 0.4f;
+
+        /// <summary>
         /// How many packets can exist it ring buffers for Ack and Reliable system
         /// <para>This value wont count null packets so can be set lower than <see cref="SequenceSize"/>'s value to limit actual number of packets waiting to be acked</para>
         /// <para>Example: (max=2000) * (MTU=1200) * (connections=100) => 240MB</para>

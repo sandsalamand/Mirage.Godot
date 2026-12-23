@@ -37,7 +37,6 @@ public partial class MobSpawner : Node
 
     public void OnMobTimerTimeout()
     {
-        return;
         if (!TryGetRandomPlayer(out var player))
             return;
         var identity = player.Identity;
@@ -55,7 +54,7 @@ public partial class MobSpawner : Node
         // add to a child of this object
         AddChild(mob);
 
-        var mobIdentity = NodeHelper.GetNetworkIdentity(mob, includeChild: true);
+        var mobIdentity = NetworkIdentity.GetFromPrefabInstance(mob);
         mobIdentity.PrefabHash = _prefabHash;
         _networkManager.ServerObjectManager.Spawn(mobIdentity);
     }

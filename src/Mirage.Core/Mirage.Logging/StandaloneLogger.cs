@@ -67,30 +67,42 @@ namespace Mirage.Logging
         };
 
 
+        /// <summary>
+        /// Browsers (and WASI) have no console colours: setting one throws PlatformNotSupportedException, which would turn
+        /// every log line into an exception (and an exception thrown while logging an exception into a new one each tick).
+        /// </summary>
+        private static readonly bool s_consoleHasColors = !OperatingSystem.IsBrowser() && !OperatingSystem.IsWasi();
+
         public void LogFormat(LogType logType, string format, params object[] args)
         {
             if (IsLogTypeAllowed(logType))
             {
-                Console.ForegroundColor = logTypeToColor[(int)logType];
-
                 // only use format if there are args
                 var msg = (args != null && args.Length > 0)
                     ? string.Format(format, args)
                     : format;
 
-                Console.WriteLine(msg);
-                Console.ResetColor();
+                WriteLine(logType, msg);
             }
         }
 
         void ILogHandler.LogException(Exception exception)
         {
             if (logEnabled)
+                WriteLine(LogType.Exception, exception);
+        }
+
+        private void WriteLine(LogType logType, object line)
+        {
+            if (!s_consoleHasColors)
             {
-                Console.ForegroundColor = logTypeToColor[(int)LogType.Exception];
-                Console.WriteLine(exception);
-                Console.ResetColor();
+                Console.WriteLine(line);
+                return;
             }
+
+            Console.ForegroundColor = logTypeToColor[(int)logType];
+            Console.WriteLine(line);
+            Console.ResetColor();
         }
 
         #endregion

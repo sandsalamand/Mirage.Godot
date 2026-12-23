@@ -6,9 +6,9 @@ namespace Mirage.SocketLayer.ConnectionTrackers
     {
         private float _lastSendTime = float.MinValue;
         private readonly Config _config;
-        private readonly Time _time;
+        private readonly ITime _time;
 
-        public KeepAliveTracker(Config config, Time time)
+        public KeepAliveTracker(Config config, ITime time)
         {
             _config = config;
             _time = time ?? throw new ArgumentNullException(nameof(time));

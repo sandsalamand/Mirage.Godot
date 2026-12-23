@@ -1,0 +1,114 @@
+<Project>
+  <!--
+    Mirage weaver integration.
+
+    Weaves the compiler output (@(IntermediateAssembly) in obj/) in place, right after CoreCompile, the way Fody does.
+    Everything downstream then sees woven IL: the copy to bin/, `dotnet publish`, Godot's export (which runs
+    `dotnet publish`), ReadyToRun and NativeAOT. obj/ and bin/ hold identical files.
+
+    Usage, in the game's csproj:
+
+      <PropertyGroup>
+        <MirageWeaverProject>path/to/Mirage.CodeGen.csproj</MirageWeaverProject>   (optional, defaults to the project next to this file)
+      </PropertyGroup>
+      <Import Project="path/to/Mirage.CodeGen/build/Mirage.Weaver.targets" />
+
+    Properties:
+      MirageWeaverEnabled        false to skip weaving (eg to compare debugging with and without the weaver). Default true.
+      MirageWeaverProject        Mirage.CodeGen.csproj to build and run. Ignored when MirageWeaverPath is set.
+      MirageWeaverPath           Prebuilt Mirage.CodeGen.dll to run instead of building the project (eg from a package).
+  -->
+
+  <PropertyGroup>
+    <MirageWeaverEnabled Condition="'$(MirageWeaverEnabled)' == ''">true</MirageWeaverEnabled>
+    <MirageWeaverProject Condition="'$(MirageWeaverProject)' == '' and '$(MirageWeaverPath)' == ''">$(MSBuildThisFileDirectory)../Mirage.CodeGen.csproj</MirageWeaverProject>
+  </PropertyGroup>
+
+  <!--
+    Build the weaver once per build, inside the same MSBuild invocation (no extra `dotnet build` process, no extra restore).
+    ReferenceOutputAssembly=false: the game doesn't reference or copy it; OutputItemType hands us its path instead.
+    UndefineProperties: global properties of the game build (configuration, RID and self-contained from `dotnet publish -r`,
+    Godot's export properties, output paths) must not leak into the weaver build. Otherwise the weaver is built once per
+    game configuration and platform, and every switch (editor build, export, Rider) recompiles and reweaves the game.
+    Configuration is removed too, so the weaver always builds in its default configuration: a solution build (Rider
+    builds the .sln; Godot builds the .csproj) removes it anyway for projects that aren't in the solution, and
+    SetConfiguration or AdditionalProperties can't win against that.
+    Paths are only ever passed quoted or through a response file, and nothing here is shell specific, so the same
+    targets run under cmd.exe (Windows) and /bin/sh.
+  -->
+  <ItemGroup Condition="'$(MirageWeaverEnabled)' == 'true' and '$(MirageWeaverPath)' == ''">
+    <ProjectReference Include="$(MirageWeaverProject)">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+      <OutputItemType>MirageWeaverAssembly</OutputItemType>
+      <SkipGetTargetFrameworkProperties>true</SkipGetTargetFrameworkProperties>
+      <UndefineProperties>%(UndefineProperties);Configuration;TargetFramework;RuntimeIdentifier;SelfContained;PublishAot;PublishReadyToRun;PublishTrimmed;PublishSingleFile;_IsPublishing;GodotTargetPlatform;GodotFloat64;DebugType;DebugSymbols;Optimize;Platform;PlatformTarget;OutputPath;OutDir;PublishDir</UndefineProperties>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(MirageWeaverEnabled)' == 'true' and '$(MirageWeaverPath)' != ''">
+    <MirageWeaverAssembly Include="$(MirageWeaverPath)" />
+  </ItemGroup>
+
+  <!--
+    A changed weaver must reweave fresh compiler output, not the already woven dll in obj/.
+    Making the weaver an input of CoreCompile forces a recompile whenever the weaver dll changes.
+  -->
+  <Target Name="_MirageAddWeaverToCompileInputs"
+          AfterTargets="ResolveProjectReferences"
+          Condition="'$(MirageWeaverEnabled)' == 'true'">
+    <ItemGroup>
+      <CustomAdditionalCompileInputs Include="@(MirageWeaverAssembly->'%(FullPath)')" />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    Incremental: skipped when the marker is newer than both the compiler output and the weaver, ie when CoreCompile
+    didn't run. The marker only records "this target finished"; the weaver itself checks the stamp it writes into the
+    assembly, so a lost or stale marker can't cause a double weave.
+  -->
+  <Target Name="MirageWeave"
+          AfterTargets="CoreCompile"
+          Condition="'$(MirageWeaverEnabled)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'"
+          Inputs="@(IntermediateAssembly);@(MirageWeaverAssembly)"
+          Outputs="$(IntermediateOutputPath)$(TargetName).mirage.woven">
+    <PropertyGroup>
+      <_MirageWeaverAssembly>@(MirageWeaverAssembly->'%(FullPath)')</_MirageWeaverAssembly>
+      <_MirageMarker>$(IntermediateOutputPath)$(TargetName).mirage.woven</_MirageMarker>
+      <_MirageReferencesFile>$(IntermediateOutputPath)$(TargetName).mirage.references</_MirageReferencesFile>
+      <_MirageDotnet>$(DOTNET_HOST_PATH)</_MirageDotnet>
+      <_MirageDotnet Condition="'$(_MirageDotnet)' == ''">dotnet</_MirageDotnet>
+      <_MiragePdbArgument>--no-pdb</_MiragePdbArgument>
+      <_MiragePdbArgument Condition="'@(_DebugSymbolsIntermediatePath)' != ''">--pdb &quot;@(_DebugSymbolsIntermediatePath->'%(FullPath)')&quot;</_MiragePdbArgument>
+    </PropertyGroup>
+
+    <Error Condition="'$(_MirageWeaverAssembly)' == ''" Code="MIR0005"
+           Text="The Mirage weaver was not built. Check MirageWeaverProject ('$(MirageWeaverProject)') or set MirageWeaverPath." />
+
+    <!-- the marker means "the dll in obj/ is woven": remove it until this run succeeds -->
+    <Delete Files="$(_MirageMarker)" />
+
+    <!-- full paths of everything the compiler referenced, so the weaver resolves exactly the same assemblies -->
+    <WriteLinesToFile File="$(_MirageReferencesFile)" Lines="@(ReferencePath->'%(FullPath)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+
+    <!-- the weaver prints errors as `file(line,col): error MIRxxxx: text`, which Exec logs as real, clickable build errors -->
+    <Exec Command="&quot;$(_MirageDotnet)&quot; &quot;$(_MirageWeaverAssembly)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; $(_MiragePdbArgument) --references-file &quot;$(_MirageReferencesFile)&quot;"
+          StandardOutputImportance="low"
+          UseUtf8Encoding="Always"
+          IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="_MirageExitCode" />
+    </Exec>
+    <!--
+      Exit code 1: the weaver printed its errors (above, with locations). Stop here with one short summary instead of
+      Exec's MSB3073 with the whole command line. The obj/ assembly was not modified and no marker is written, so the
+      next build weaves again. Any other non-zero code means the weaver could not run at all (eg missing runtime).
+    -->
+    <Error Condition="'$(_MirageExitCode)' == '1'" Code="MIR0000" Text="Mirage weaving of $(TargetFileName) failed, see the MIR errors above." />
+    <Error Condition="'$(_MirageExitCode)' != '0' and '$(_MirageExitCode)' != '1'" Code="MIR0006" Text="The Mirage weaver could not run on $(TargetFileName) (exit code $(_MirageExitCode)). Run the build with -v:n to see its output." />
+
+    <Touch Files="$(_MirageMarker)" AlwaysCreate="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_MirageMarker);$(_MirageReferencesFile)" />
+    </ItemGroup>
+  </Target>
+</Project>

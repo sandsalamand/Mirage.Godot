@@ -11,9 +11,9 @@
 [node name="NetworkIdentity" type="Node" parent="."]
 script = ExtResource("1_wcfy5")
 
-[node name="SyncPositionBehaviour" type="Node" parent="." node_paths=PackedStringArray("target")]
+[node name="SyncPositionBehaviour" type="Node" parent="." node_paths=PackedStringArray("_target")]
 script = ExtResource("2_g8o2c")
-target = NodePath("..")
+_target = NodePath("..")
 
 [node name="Sprite2D" type="Sprite2D" parent="."]
 scale = Vector2(20, 20)

@@ -39,6 +39,8 @@ namespace Mirage
 
         /// <summary>
         /// Config for peer, if not set will use default settings
+        /// <para>With a socket that is reliable itself (<see cref="SocketFactory.ReliableTransport"/>), starting sets its
+        /// <see cref="Config.DisableReliableLayer"/>.</para>
         /// </summary>
         public Config PeerConfig { get; set; }
 
@@ -132,14 +134,24 @@ namespace Mirage
         public MessageHandler MessageHandler { get; private set; }
 
         /// <summary>
-        /// Set to true if you want to manually call <see cref="UpdateReceive"/> and <see cref="UpdateSent"/> and stop mirage from automatically calling them
+        /// Set to true if you want to manually call <see cref="UpdateTime"/>, <see cref="UpdateReceive"/> and <see cref="UpdateSent"/>
+        /// and stop mirage from automatically calling them (see <see cref="NetworkTickRunner"/>)
         /// </summary>
         public bool ManualUpdate = false;
 
-        public override void _ExitTree()
+        public override void _EnterTree()
         {
-            // if gameobject with server on is destroyed, stop the server
-            if (Active)
+            // Keep networking running while the SceneTree is paused, otherwise remote peers time out.
+            // Only replaces the default (Inherit), so a ProcessMode set explicitly in the scene still wins.
+            if (ProcessMode == ProcessModeEnum.Inherit)
+                ProcessMode = ProcessModeEnum.Always;
+        }
+
+        public override void _Notification(int what)
+        {
+            // stop the server when its node is freed.
+            // Not _ExitTree: Godot also calls that on Reparent and RemoveChild.
+            if (what == NotificationPredelete && Active)
                 Stop();
         }
 
@@ -218,6 +230,9 @@ namespace Mirage
             Metrics = EnablePeerMetrics ? new Metrics(MetricsSize) : null;
 
             var config = PeerConfig ?? new Config();
+            // a socket that is reliable and ordered itself needs no reliable layer on top (both ends use the same socket)
+            if (SocketFactory.ReliableTransport)
+                config.DisableReliableLayer = true;
             var maxPacketSize = SocketFactory.MaxPacketSize;
             NetworkWriterPool.Configure(maxPacketSize);
 
@@ -288,20 +303,48 @@ namespace Mirage
             if (!Active)
                 return;
 
-            World.Time.UpdateFrameTime();
-
+            // whoever drives the loop also owns the frame time, so SyncSettings intervals can be measured on its clock
             if (ManualUpdate)
                 return;
 
+            UpdateTime();
             UpdateReceive();
             UpdateSent();
         }
 
-        public void UpdateReceive() => _peer?.UpdateReceive();
+        /// <summary>
+        /// Sets the time SyncSettings intervals are measured against (<see cref="NetworkTime.LocalFrameTime"/>).
+        /// With <see cref="ManualUpdate"/>, call it before <see cref="UpdateSent"/>.
+        /// </summary>
+        /// <param name="frameTime">null for the wall clock (<see cref="NetworkTime.LocalTime"/>)</param>
+        public void UpdateTime(double? frameTime = null)
+        {
+            if (!Active)
+                return;
+
+            if (frameTime.HasValue)
+                World.Time.UpdateFrameTime(frameTime.Value);
+            else
+                World.Time.UpdateFrameTime();
+        }
+
+        public void UpdateReceive()
+        {
+            _peer?.UpdateReceive();
+            // after receiving, so a reply that arrived this frame still counts
+            ObjectManager?.UpdateReplyTimeouts();
+        }
         public void UpdateSent()
         {
-            SyncVarSender?.Update();
-            _peer?.UpdateSent();
+            // the peer flushes reliable batches, resends and acks: it must run every frame, even if syncing throws
+            try
+            {
+                SyncVarSender?.Update();
+            }
+            finally
+            {
+                _peer?.UpdateSent();
+            }
         }
 
         private void Peer_OnConnected(IConnection conn)
@@ -466,7 +509,7 @@ namespace Mirage
             using (var list = AutoPool<List<NetworkPlayer>>.Take())
             {
                 var enumerator = observers.GetEnumerator();
-                ListHelper.AddToList(list, enumerator, excludeLocalPlayer ? LocalPlayer : null, excludeOwner ? identity.Owner : null);
+                ListHelper.AddToList(list, enumerator, excludeLocalPlayer ? LocalPlayer : null, excludeOwner ? identity.OwnerPlayer : null);
                 NetworkServer.SendToMany(list, msg, channelId);
             }
         }
@@ -550,8 +593,10 @@ namespace Mirage
                 }
                 else
                 {
-                    // todo remove or replace with assert
-                    if (logger.WarnEnabled()) logger.LogWarning($"No player found for message received from client {connection}");
+                    // The player was disconnected while the rest of the batch it sent was being handled (a handler
+                    // disconnected it): the peer only delivers messages for connections it knows, and the server forgets the
+                    // player at once. Dropped, as MessageHandler drops a disconnected player's messages.
+                    if (logger.LogEnabled()) logger.Log($"Dropping a message from {connection}: its player has disconnected");
                 }
             }
         }

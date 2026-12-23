@@ -46,6 +46,12 @@ namespace Mirage
         private bool _isDisconnected = false;
 
         /// <summary>
+        /// True once this player has been disconnected, by either side. Messages sent to it are ignored, and messages from
+        /// it that are still being handled (the rest of the batch it was disconnected in) are dropped.
+        /// </summary>
+        public bool IsDisconnected => _isDisconnected;
+
+        /// <summary>
         /// Backing field for <see cref="Identity"/>
         /// </summary>
         private NetworkIdentity _identity;
@@ -144,6 +150,11 @@ namespace Mirage
 
         /// <summary>
         /// Event called when <see cref="Identity"/> property is changed
+        /// <para>
+        /// Each handler runs on its own: one that throws is logged, and the other handlers still run. The identity changes
+        /// in the middle of adding a character (on the server before it spawns, on a client while its spawn message is
+        /// applied), which a handler must not abort.
+        /// </para>
         /// </summary>
         public event Action<NetworkIdentity> OnIdentityChanged;
 
@@ -159,7 +170,7 @@ namespace Mirage
                     return;
 
                 _identity = value;
-                OnIdentityChanged?.Invoke(_identity);
+                NetworkWorld.InvokeEach(OnIdentityChanged, _identity, nameof(OnIdentityChanged), logger);
             }
         }
 

@@ -7,9 +7,9 @@ namespace Mirage.SocketLayer.ConnectionTrackers
         private bool _isDisonnected;
         private float _disconnectTime;
         private readonly Config _config;
-        private readonly Time _time;
+        private readonly ITime _time;
 
-        public DisconnectedTracker(Config config, Time time)
+        public DisconnectedTracker(Config config, ITime time)
         {
             _config = config;
             _time = time ?? throw new ArgumentNullException(nameof(time));

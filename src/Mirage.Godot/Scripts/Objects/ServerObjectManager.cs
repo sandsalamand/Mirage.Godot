@@ -26,6 +26,13 @@ namespace Mirage
         /// </summary>
         private static HashSet<NetworkIdentity> _setCache = new HashSet<NetworkIdentity>();
 
+        /// <summary>
+        /// Seconds an RPC that returns a value (<c>Task&lt;T&gt;</c>) waits for the client's reply before its task fails with a
+        /// <see cref="System.TimeoutException"/>. 0 (the default) waits until the reply arrives, the client disconnects
+        /// or the object is despawned.
+        /// </summary>
+        [Export] public float ReplyTimeout;
+
         internal RpcHandler _rpcHandler;
 
         private NetworkServer _server;
@@ -53,12 +60,27 @@ namespace Mirage
             DefaultVisibility = new AlwaysVisible(this);
 
             _rpcHandler = new RpcHandler(_server.MessageHandler, _server.World, RpcInvokeType.ServerRpc);
+            _server.Disconnected += OnPlayerDisconnected;
 
             SpawnOrActivate();
         }
 
+        private void OnPlayerDisconnected(NetworkPlayer player)
+        {
+            _rpcHandler?.CancelFor(player, "the client disconnected before replying");
+        }
+
+        /// <summary>Called by <see cref="NetworkServer.UpdateReceive"/> every frame</summary>
+        internal void UpdateReplyTimeouts()
+        {
+            _rpcHandler?.ExpireTimedOut(ReplyTimeout);
+        }
+
         private void OnServerStopped()
         {
+            _rpcHandler?.CancelAll("the server stopped");
+            _server.Disconnected -= OnPlayerDisconnected;
+
             // todo dont send messages on server stop, only reset NI
             foreach (var obj in _server.World.SpawnedIdentities.Reverse())
             {
@@ -134,7 +156,7 @@ namespace Mirage
         /// <returns></returns>
         public void ReplaceCharacter(NetworkPlayer player, NetworkIdentity identity, bool keepAuthority = false)
         {
-            if (identity.Owner != null && identity.Owner != player)
+            if (identity.OwnerPlayer != null && identity.OwnerPlayer != player)
             {
                 throw new ArgumentException($"Cannot replace player for connection. New player is already owned by a different connection {identity}");
             }
@@ -235,12 +257,12 @@ namespace Mirage
             if (!identity.IsSpawned)
             {
                 // If the object has not been spawned, then do a full spawn and update observers
-                Spawn(identity, identity.Owner);
+                Spawn(identity, identity.OwnerPlayer);
             }
             else
             {
                 // otherwise just replace his data
-                SendSpawnMessage(identity, identity.Owner);
+                SendSpawnMessage(identity, identity.OwnerPlayer);
             }
         }
 
@@ -283,7 +305,7 @@ namespace Mirage
             player.Identity = null;
             if (!keepAuthority)
             {
-                logger.Assert(identity.Owner == player, "Owner should be player that is being removed");
+                logger.Assert(identity.OwnerPlayer == player, "Owner should be player that is being removed");
                 identity.SetOwner(null);
             }
 
@@ -332,7 +354,44 @@ namespace Mirage
         }
 
         /// <summary>
-        /// Spawns the <paramref name="identity"/> and keeping owner as <see cref="NetworkIdentity.Owner"/>
+        /// Instantiates <paramref name="prefab"/>, lets <paramref name="configure"/> set it up while it is still outside
+        /// the tree (transform, name, fields), adds it under <paramref name="parent"/>, then spawns it.
+        /// <para>
+        /// So _EnterTree, _Ready and physics registration see the final values on the server too. To place it by
+        /// global transform, use the Spawn2D/Spawn3D extensions, or <see cref="SpawnTransform.ParentFrame2D"/>.
+        /// </para>
+        /// </summary>
+        /// <returns>The identity of the new object.</returns>
+        /// <exception cref="SpawnObjectException">The prefab's top node is not the Root of a NetworkIdentity.</exception>
+        public NetworkIdentity Spawn(PackedScene prefab, Node parent, Action<Node> configure = null, NetworkPlayer owner = null)
+        {
+            if (prefab == null) throw new ArgumentNullException(nameof(prefab));
+            if (parent == null) throw new ArgumentNullException(nameof(parent));
+
+            var clone = prefab.Instantiate();
+            NetworkIdentity identity;
+            try
+            {
+                // the same rule as every spawn path: the identity whose Root is the prefab's top node
+                identity = NetworkIdentity.GetFromPrefabInstance(clone, prefab.ResourcePath);
+                configure?.Invoke(clone);
+            }
+            catch
+            {
+                clone.Free();
+                throw;
+            }
+
+            // a readable "Name2" on a name collision instead of "@Class@123": the root's name is what clients show
+            parent.AddChild(clone, forceReadableName: true);
+
+            identity.PrefabHash = PrefabHashHelper.GetPrefabHash(prefab);
+            Spawn(identity, owner);
+            return identity;
+        }
+
+        /// <summary>
+        /// Spawns the <paramref name="identity"/> and keeping owner as <see cref="NetworkIdentity.OwnerPlayer"/>
         /// </summary>
         public void Spawn(NetworkIdentity identity, NetworkPlayer owner)
         {
@@ -350,13 +409,24 @@ namespace Mirage
                 throw new InvalidOperationException("NetworkServer is not active. Cannot spawn objects without an active server.");
             }
 
+            if (!identity.IsSpawned && !identity.Root.IsInsideTree())
+                logger.LogWarning($"Spawning '{identity.Root.Name}' while it is outside the tree. Add it to the tree first: clients get its transform relative to its detached parent, and its _Ready runs after OnStartServer.");
+
+            // A remote client's session deactivated this scene object and didn't put it back (its ClientObjectManager does
+            // when the session ends). Spawn it as the scene saved it, not frozen.
+            if (!identity.IsSpawned && identity.IsSceneObject && identity.ActiveStateChangedByClient)
+            {
+                logger.LogWarning($"Scene object '{identity.Root.Name}' was still deactivated by a client session that ended. Restoring the ProcessMode and visibility the scene gave it before spawning it.");
+                identity.RestoreActiveState();
+            }
+
             identity.SetServerValues(_server, this);
 
             // special case to make sure hasAuthority is set
             // on start server in host mode
             // note: we need != null here, HasAuthority should never be null on server
             //       this is so that logic in syncvar sender works correctly
-            if (_server.LocalPlayer != null && identity.Owner == _server.LocalPlayer)
+            if (_server.LocalPlayer != null && identity.OwnerPlayer == _server.LocalPlayer)
                 identity.HasAuthority = true;
 
             if (!identity.IsSpawned)
@@ -378,13 +448,27 @@ namespace Mirage
                 "SendSpawnMessage should only be called if OnlySpawnOnAuthenticated is false, player is authenticated, or there is custom visibility");
             if (logger.LogEnabled()) logger.Log($"Server SendSpawnMessage: name={identity.Name} PrefabHash={identity.PrefabHash:X} SceneHash={identity.SceneHash:X} netId={identity.NetId}");
 
-            if (identity.PrefabHash == 0)
+            // a scene object sends its scene id split in two (level hash, object hash); a prefab sends its prefab hash
+            int prefabHash;
+            int? sceneHash = null;
+            if (identity.SceneId is ulong sceneId)
+            {
+                sceneHash = (int)(sceneId >> 32);
+                prefabHash = (int)(uint)sceneId;
+            }
+            else if (identity.PrefabHash != 0)
+            {
+                prefabHash = identity.PrefabHash;
+            }
+            else
+            {
                 throw new SpawnObjectException($"{identity} had no PrefabHash. Without one it will be unable to spawn on client");
+            }
 
             // one writer for owner, one for observers
             using (PooledNetworkWriter ownerWriter = NetworkWriterPool.GetWriter(), observersWriter = NetworkWriterPool.GetWriter())
             {
-                var isOwner = identity.Owner == player;
+                var isOwner = identity.OwnerPlayer == player;
 
                 var payload = CreateSpawnMessagePayload(isOwner, identity, ownerWriter, observersWriter);
 
@@ -393,57 +477,71 @@ namespace Mirage
                     NetId = identity.NetId,
                     IsMainCharacter = player.Identity == identity,
                     IsOwner = isOwner,
-                    PrefabHash = identity.PrefabHash,
-                    SceneHash = identity.SceneHash,
+                    PrefabHash = prefabHash,
+                    SceneHash = sceneHash,
                     Payload = payload,
                 };
 
-                msg.SpawnValues = CreateSpawnValues(identity);
+                msg.SpawnValues = CreateSpawnValues(identity, player);
 
                 player.Send(msg);
             }
         }
 
-        private SpawnValues CreateSpawnValues(NetworkIdentity identity)
+        /// <summary>
+        /// The values the client applies to the object's root. Values are nullable: only what the identity's
+        /// <see cref="NetworkIdentity.SpawnSettings"/> asks for is sent.
+        /// <para>
+        /// The transform is in world space, unless the object has a network parent that <paramref name="player"/> already
+        /// has: then it is local to the parent's root, also when the object hangs under a node below that root (named by
+        /// <see cref="SpawnValues.ParentPath"/>), so a client whose copy lacks that node can still place it.
+        /// <see cref="SpawnVisibleObjects(NetworkPlayer, bool, HashSet{NetworkIdentity})"/> sends parents before their
+        /// children, so a player that sees both always gets the link.
+        /// </para>
+        /// </summary>
+        private SpawnValues CreateSpawnValues(NetworkIdentity identity, NetworkPlayer player)
         {
             var settings = identity.SpawnSettings;
             SpawnValues values = default;
-
-            if (settings.SendName) values.Name = identity.Name;
-
             var root = identity.Root;
-            if (root is Node3D root3d)
-            {
-                // values in msg are nullable, so by default they are null
-                // only set those values if the identity's settings say to send them
-                if (settings.SendPosition) values.Position = root3d.Position;
-                if (settings.SendRotation) values.Rotation = root3d.Quaternion;
-                switch (settings.SendActive)
-                {
-                    case SyncActiveOption.SyncWithServer:
-                        values.SelfActive = root3d.Visible;
-                        break;
-                    case SyncActiveOption.ForceEnable:
-                        values.SelfActive = true;
-                        break;
-                }
 
-            }
-            else if (root is Node2D root2d)
+            // Root's name, because the client applies it to Root. Engine-generated names ("@Class@123") are not sent:
+            // they mean nothing on another peer, and Godot would turn the '@' into '_'.
+            if (settings.SendName && !root.Name.ToString().StartsWith('@'))
+                values.Name = root.Name;
+
+            // the node the transform is relative to: the network parent's root, or null for world space
+            Node frame = null;
+            var parentIdentity = identity.FindNetworkParent();
+            if (parentIdentity != null && player.ContainsInVisList(parentIdentity))
             {
-                // values in msg are nullable, so by default they are null
-                // only set those values if the identity's settings say to send them
-                if (settings.SendPosition) values.Position2d = root2d.Position;
-                if (settings.SendRotation) values.Rotation2d = root2d.Rotation;
-                switch (settings.SendActive)
-                {
-                    case SyncActiveOption.SyncWithServer:
-                        values.SelfActive = root2d.Visible;
-                        break;
-                    case SyncActiveOption.ForceEnable:
-                        values.SelfActive = true;
-                        break;
-                }
+                var parentRoot = parentIdentity.Root;
+                var directParent = root.GetParent();
+                values.ParentNetId = parentIdentity.NetId;
+                frame = parentRoot;
+                if (directParent != null && directParent != parentRoot && parentRoot.IsAncestorOf(directParent))
+                    values.ParentPath = parentRoot.GetPathTo(directParent).ToString();
+            }
+            else if (parentIdentity != null && logger.LogEnabled())
+            {
+                logger.Log($"{identity} has network parent {parentIdentity}, which {player} doesn't have: sending its world transform instead");
+            }
+
+            SpawnTransform.Capture(root, frame, settings, ref values);
+
+            // visibility and processing separately: a root can be hidden and still process (a dead player waiting to respawn)
+            switch (settings.SendActive)
+            {
+                case SyncActiveOption.SyncWithServer:
+                    if (SpawnTransform.HasVisibility(root))
+                        values.Visible = SpawnTransform.IsVisible(root);
+                    values.Processing = root.ProcessMode != ProcessModeEnum.Disabled;
+                    break;
+                case SyncActiveOption.ForceEnable:
+                    if (SpawnTransform.HasVisibility(root))
+                        values.Visible = true;
+                    values.Processing = true;
+                    break;
             }
 
             return values;
@@ -501,27 +599,40 @@ namespace Mirage
             if (logger.LogEnabled()) logger.Log("DestroyObject instance:" + identity.NetId);
 
             _server.World.RemoveIdentity(identity);
-            identity.Owner?.RemoveOwnedObject(identity);
+            identity.OwnerPlayer?.RemoveOwnedObject(identity);
 
             identity.SendToRemoteObservers(new ObjectDestroyMessage { NetId = identity.NetId });
 
             identity.ClearObservers();
-            if (_server.LocalClientActive)
-            {
-                // see ClientObjectManager.UnSpawn for comments
-                if (identity.HasAuthority)
-                    identity.CallStopAuthority();
 
-                identity.StopClient();
+            // A stop handler that throws must not leave the object half unspawned (out of the world, but still holding
+            // its NetId, World and node list), so the reset runs whatever the handlers do. Their exception still propagates.
+            try
+            {
+                if (_server.LocalClientActive)
+                {
+                    // see ClientObjectManager.UnSpawn for comments
+                    if (identity.HasAuthority)
+                        identity.CallStopAuthority();
+
+                    identity.StopClient();
+                }
             }
-
-            identity.StopServer();
-
-            identity.NetworkReset();
-            // when unspawning, dont destroy the server's object
-            if (destroyServerObject)
+            finally
             {
-                identity.Root.QueueFree();
+                try
+                {
+                    identity.StopServer();
+                }
+                finally
+                {
+                    identity.NetworkReset();
+                    // when unspawning, dont destroy the server's object
+                    if (destroyServerObject)
+                    {
+                        identity.Root.QueueFree();
+                    }
+                }
             }
         }
 
@@ -541,6 +652,7 @@ namespace Mirage
 
             var comparer = new NetworkIdentityComparer();
             var identities = this.GetAllNetworkIdentities().OrderBy(x => x, comparer);
+            var currentScene = GetTree().CurrentScene;
             foreach (var identity in identities)
             {
                 if (identity.IsSceneObject)
@@ -548,6 +660,12 @@ namespace Mirage
                     if (logger.LogEnabled()) logger.Log($"SpawnObjects PrefabHash={identity.PrefabHash:X} SceneHash={identity.SceneHash:X} name:{identity.Name}");
 
                     Spawn(identity);
+                }
+                else if (!identity.IsSpawned && identity.PrefabHash == 0 && currentScene != null
+                    && NetworkScene.FindLevelRoot(identity) == currentScene && NetworkScene.FindActive(currentScene) == null)
+                {
+                    // saved in the current scene, which has no NetworkScene: it would silently never spawn
+                    logger.LogWarning($"'{identity.GetPath()}' is saved in the current scene '{currentScene.SceneFilePath}', which has no NetworkScene node, so it is not a scene object and will never spawn. Add a NetworkScene to the scene.");
                 }
             }
         }
@@ -626,7 +744,14 @@ namespace Mirage
 
             // add connection to each nearby NetworkIdentity's observers, which
             // internally sends a spawn message for each one to the connection.
+            // Parents go before their children, so the client can attach a child when it arrives. World order is
+            // insertion order, and a child can have been spawned before its parent.
+            var order = new List<NetworkIdentity>(_server.World.SpawnedIdentities.Count);
+            var visited = new HashSet<NetworkIdentity>();
             foreach (var identity in _server.World.SpawnedIdentities)
+                AddParentsFirst(identity, order, visited);
+
+            foreach (var identity in order)
             {
                 // allow for skips so that addChatacter doesn't send 2 spawn message for existing object
                 if (skip != null && skip.Contains(identity))
@@ -640,6 +765,17 @@ namespace Mirage
                     identity.AddObserver(player);
                 }
             }
+        }
+
+        private static void AddParentsFirst(NetworkIdentity identity, List<NetworkIdentity> order, HashSet<NetworkIdentity> visited)
+        {
+            if (!visited.Add(identity))
+                return;
+            // Root is a native call
+            var parent = IsInstanceValid(identity) ? identity.FindNetworkParent() : null;
+            if (parent != null)
+                AddParentsFirst(parent, order, visited);
+            order.Add(identity);
         }
 
         private sealed class NetworkIdentityComparer : IComparer<NetworkIdentity>

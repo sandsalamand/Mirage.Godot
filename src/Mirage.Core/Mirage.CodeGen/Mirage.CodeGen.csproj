@@ -4,10 +4,12 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <!-- Mirage.Weaver.targets runs the weaver with `dotnet Mirage.CodeGen.dll`: let it run on a newer runtime when .NET 8 isn't installed -->
+    <RollForward>Major</RollForward>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Godot.SourceGenerators" Version="4.3.0" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <PackageReference Include="Godot.SourceGenerators" Version="4.5.1" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -20,6 +22,16 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Mirage.Godot\Mirage.Godot.csproj" Properties="MirageBuildingCodeGen=true" />
+    <!-- Mirage.Godot's own references, with the same property, so this build shares Mirage.Godot's builds of them.
+         The SDK would otherwise add them as transitive references without MirageBuildingCodeGen and build them again
+         into their default output folder, in parallel with a game that references them directly. -->
+    <ProjectReference Include="..\Mirage.Logging\Mirage.Logging.csproj" Properties="MirageBuildingCodeGen=true" />
+    <ProjectReference Include="..\Mirage.SocketLayer\Mirage.SocketLayer.csproj" Properties="MirageBuildingCodeGen=true" />
     <!-- <ProjectReference Include="..\..\Mirage.Godot.Example1\Mirage.Godot.Example1.csproj" /> -->
   </ItemGroup>
+
+  <PropertyGroup>
+    <!-- every project this one needs is referenced above, with MirageBuildingCodeGen; see there -->
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+  </PropertyGroup>
 </Project>

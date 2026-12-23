@@ -29,5 +29,13 @@ namespace Mirage.SocketLayer
         /// Key given with first message did not match the value on the server
         /// </summary>
         KeyInvalid = 4,
+
+        /// <summary>
+        /// The socket could not reach the server: nothing listens at the address, the host was not found, or the TLS or
+        /// WebSocket handshake failed.
+        /// <para>Only sockets that know their connections report it (the WebSocket socket), as soon as they see it. Over
+        /// UDP the same failure ends in <see cref="Timeout"/>.</para>
+        /// </summary>
+        ConnectFailed = 5,
     }
 }

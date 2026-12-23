@@ -43,9 +43,8 @@ ServerObjectManager = NodePath("../ServerObjectManager")
 SpawnOnConnect = true
 Player = ExtResource("2_04pam")
 
-[node name="NetworkScene" type="Node" parent="NetworkManager" node_paths=PackedStringArray("_sceneObjects")]
+[node name="NetworkScene" type="Node" parent="NetworkManager"]
 script = ExtResource("3_cn7xa")
-_sceneObjects = []
 
 [node name="NetworkHud" type="Node" parent="NetworkManager" node_paths=PackedStringArray("_manager", "_socketFactory")]
 script = ExtResource("5_6futy")

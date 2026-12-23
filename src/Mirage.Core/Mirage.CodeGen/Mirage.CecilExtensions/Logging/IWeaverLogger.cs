@@ -22,6 +22,11 @@ namespace Mirage.CodeGen
         void Warning(string message, MemberReference mr, SequencePoint sequencePoint);
         void Warning(string message, MethodDefinition md);
 
+        /// <summary>
+        /// Adds a diagnostic with an explicit MIRxxxx code. sequencePoint may be null, the logger then looks for the best location of <paramref name="mr"/>.
+        /// </summary>
+        void Report(DiagnosticMessage.Type type, string code, string message, MemberReference mr, SequencePoint sequencePoint);
+
         List<DiagnosticMessage> GetDiagnostics();
     }
 }

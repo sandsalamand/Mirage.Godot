@@ -56,9 +56,10 @@ namespace Mirage.Weaver
 
             var returnType = taskReturnType.GenericArguments[0];
 
-            var genericRegisterMethod = func.Module.ImportReference((RemoteCallCollection c) => c.RegisterRequest<object>(default, default, default, default, default, default)) as GenericInstanceMethod;
+            var registerRequest = func.Module.ImportReference((RemoteCallCollection c) => c.RegisterRequest<object>(default, default, default, default, default, default));
 
-            var registerInstance = new GenericInstanceMethod(genericRegisterMethod.ElementMethod);
+            // GetElementMethod: the open RegisterRequest<T>, whether the importer returned the instance or the definition
+            var registerInstance = new GenericInstanceMethod(registerRequest.GetElementMethod());
             registerInstance.GenericArguments.Add(returnType);
             return registerInstance;
         }

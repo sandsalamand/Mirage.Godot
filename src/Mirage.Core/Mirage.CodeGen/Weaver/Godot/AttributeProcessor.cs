@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Mirage.CodeGen;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -48,7 +49,7 @@ namespace Mirage.Weaver
                 ProcessMethod(md, foundType);
             }
 
-            if (!foundType.IsNetworkBehaviour)
+            if (!foundType.IsNetworkNode)
             {
                 foreach (var fd in foundType.TypeDefinition.Fields)
                 {
@@ -65,12 +66,12 @@ namespace Mirage.Weaver
         private void ProcessFields(FieldDefinition fd, FoundType foundType)
         {
             if (fd.HasCustomAttribute<SyncVarAttribute>())
-                logger.Error($"SyncVar {fd.Name} must be inside a NetworkBehaviour. {foundType.TypeDefinition.Name} is not a NetworkBehaviour", fd);
+                logger.Error($"SyncVar {fd.Name} must be inside a NetworkBehaviour or a Node implementing INetworkNode. {foundType.TypeDefinition.Name} is neither", fd);
 
             // only check SyncObjects inside Monobehaviours
             if (foundType.IsMonoBehaviour && SyncObjectProcessor.ImplementsSyncObject(fd.FieldType))
             {
-                logger.Error($"{fd.Name} is a SyncObject and can not be used inside Monobehaviour. {foundType.TypeDefinition.Name} is not a NetworkBehaviour", fd);
+                logger.Error($"{fd.Name} is a SyncObject and can only be used inside a NetworkBehaviour or a Node implementing INetworkNode. {foundType.TypeDefinition.Name} is neither", fd);
             }
         }
 
@@ -110,9 +111,9 @@ namespace Mirage.Weaver
             if (attribute == null)
                 return;
 
-            if (!foundType.IsNetworkBehaviour)
+            if (!foundType.IsNetworkNode)
             {
-                logger.Error($"{attribute.AttributeType.Name} method {md.Name} must be declared in a NetworkBehaviour", md);
+                logger.Error($"{attribute.AttributeType.Name} method {md.Name} must be declared in a NetworkBehaviour or a Node implementing INetworkNode", md);
             }
         }
 
@@ -128,9 +129,16 @@ namespace Mirage.Weaver
                 return false;
             }
 
-            if (!foundType.IsNetworkBehaviour)
+            // the guard checks the NetworkBehaviour instance (this.IsServer() etc), a static method has none
+            if (md.IsStatic)
             {
-                logger.Error($"{attribute.AttributeType.Name} method {md.Name} must be declared in a NetworkBehaviour", md);
+                logger.Error($"{attribute.AttributeType.Name} can't be applied to static method {md.Name}. It checks the state of the NetworkBehaviour instance.", md);
+                return false;
+            }
+
+            if (!foundType.IsNetworkNode)
+            {
+                logger.Error($"{attribute.AttributeType.Name} method {md.Name} must be declared in a NetworkBehaviour or a Node implementing INetworkNode", md);
                 return false;
             }
 
@@ -269,13 +277,41 @@ namespace Mirage.Weaver
         // this is required to early-out from a function with a return value.
         private static void InjectGuardReturnValue(MethodDefinition md, ILProcessor worker, Instruction top)
         {
-            if (!md.ReturnType.Is(typeof(void)))
+            var returnType = md.ReturnType;
+            if (returnType.Is(typeof(void)))
+                return;
+
+            // Task: return Task.CompletedTask, not null (awaiting null throws in the caller)
+            if (returnType.Is(typeof(Task)))
             {
-                var returnLocal = md.AddLocal(md.ReturnType);
-                worker.InsertBefore(top, worker.Create(OpCodes.Ldloca, returnLocal));
-                worker.InsertBefore(top, worker.Create(OpCodes.Initobj, md.ReturnType));
-                worker.InsertBefore(top, worker.Create(OpCodes.Ldloc, returnLocal));
+                var completedTask = md.Module.ImportReference(typeof(Task).GetProperty(nameof(Task.CompletedTask)).GetMethod);
+                worker.InsertBefore(top, worker.Create(OpCodes.Call, completedTask));
+                return;
             }
+
+            // Task<T>: return Task.FromResult(default(T))
+            if (returnType.Is(typeof(Task<>)) && returnType is GenericInstanceType taskOfT)
+            {
+                var resultType = taskOfT.GenericArguments[0];
+                LoadDefault(md, worker, top, resultType);
+
+                var fromResult = md.Module.ImportReference(typeof(Task).GetMethod(nameof(Task.FromResult)));
+                var fromResultInstance = new GenericInstanceMethod(fromResult);
+                fromResultInstance.GenericArguments.Add(resultType);
+                worker.InsertBefore(top, worker.Create(OpCodes.Call, fromResultInstance));
+                return;
+            }
+
+            // everything else, including ValueTask/ValueTask<T> (default is a completed task): default(T)
+            LoadDefault(md, worker, top, returnType);
+        }
+
+        private static void LoadDefault(MethodDefinition md, ILProcessor worker, Instruction top, TypeReference type)
+        {
+            var local = md.AddLocal(type);
+            worker.InsertBefore(top, worker.Create(OpCodes.Ldloca, local));
+            worker.InsertBefore(top, worker.Create(OpCodes.Initobj, type));
+            worker.InsertBefore(top, worker.Create(OpCodes.Ldloc, local));
         }
     }
 }

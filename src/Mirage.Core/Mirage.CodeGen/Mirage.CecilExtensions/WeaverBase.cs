@@ -54,19 +54,28 @@ namespace Mirage.CodeGen
 
                 using (timer.Sample("AssemblyDefinitionFor"))
                 {
-                    _assemblyDefinition = ReadAssembly(compiledAssembly, hintDirectories);
+                    try
+                    {
+                        _assemblyDefinition = ReadAssembly(compiledAssembly, hintDirectories);
+                    }
+                    catch (SymbolsNotMatchingException e)
+                    {
+                        // can happen if a previous weave was interrupted between writing the pdb and the dll
+                        return Failed(DiagnosticCodes.SymbolsDoNotMatch, $"{compiledAssembly.PdbPath} does not match {compiledAssembly.Name} ({e.Message}). Rebuild the project.");
+                    }
                 }
 
                 var result = Process(_assemblyDefinition, compiledAssembly);
                 var diagnostics = logger.GetDiagnostics();
-                InsertDebugIfErrors(diagnostics, compiledAssembly);
+                var hasErrors = diagnostics.Any(x => x.DiagnosticType == DiagnosticMessage.Type.Error);
 
                 return new Result
                 {
-                    Type = result,
+                    Type = hasErrors ? ResultType.Failed : result,
                     AssemblyDefinition = _assemblyDefinition,
                     Diagnostics = diagnostics,
-                    InMemoryAssembly = result == ResultType.Success ? Success() : null,
+                    // only write the assembly when the whole weave succeeded, a partially woven dll must never be used
+                    InMemoryAssembly = result == ResultType.Success && !hasErrors ? Success(compiledAssembly) : null,
                 };
             }
             catch (Exception e)
@@ -74,12 +83,7 @@ namespace Mirage.CodeGen
                 // this means that Weaver had problems
                 // we should never get here unless there is a bug in the implementation
                 // for problems with user code, use logger instead of throwing so that multiple errors can be reported to the user.
-
-                return new Result
-                {
-                    Type = ResultType.Failed,
-                    Diagnostics = Error(e)
-                };
+                return Failed(DiagnosticCodes.InternalError, $"Weaver {Name} failed on {_assemblyDefinition?.Name} because of Exception: {e}");
             }
             finally
             {
@@ -88,56 +92,16 @@ namespace Mirage.CodeGen
             }
         }
 
-        private InMemoryAssembly Success()
+        private Result Failed(string code, string message)
         {
-            // write assembly to file on success
-            var pe = new MemoryStream();
-            var pdb = new MemoryStream();
-
-            var writerParameters = new WriterParameters
-            {
-                SymbolWriterProvider = new PortablePdbWriterProvider(),
-                SymbolStream = pdb,
-                WriteSymbols = true
-            };
-
-            _assemblyDefinition.Write(pe, writerParameters);
-            return new InMemoryAssembly(pe.ToArray(), pdb.ToArray());
+            var diagnostics = logger.GetDiagnostics();
+            diagnostics.Add(new DiagnosticMessage { DiagnosticType = DiagnosticMessage.Type.Error, Code = code, MessageData = message });
+            return new Result { Type = ResultType.Failed, Diagnostics = diagnostics };
         }
 
-        private void InsertDebugIfErrors(List<DiagnosticMessage> diag, CompiledAssembly compiledAssembly)
+        private InMemoryAssembly Success(CompiledAssembly compiledAssembly)
         {
-            var errorCount = diag.Where(x => x.DiagnosticType == DiagnosticMessage.Type.Error).Count();
-            if (errorCount == 0)
-                return;
-
-            var defineMsg = ArrayMessage("Defines", compiledAssembly.Defines);
-            var refMsg = ArrayMessage("References", compiledAssembly.References);
-            var msg = $"Weaver Failed with {errorCount} errors on {compiledAssembly.Name}. See Editor log for full details.\n{defineMsg}\n{refMsg}";
-
-            // insert debug info for weaver as first message,
-            diag.Insert(0, new DiagnosticMessage
-            {
-                DiagnosticType = DiagnosticMessage.Type.Error,
-                MessageData = msg
-            });
-        }
-
-        private static string ArrayMessage(string prefix, string[] array)
-        {
-            return array.Length == 0
-                ? $"{prefix}:[]"
-                : $"{prefix}:[\n  {string.Join("\n  ", array)}\n]";
-        }
-
-        private List<DiagnosticMessage> Error(Exception e)
-        {
-            var message = new DiagnosticMessage
-            {
-                DiagnosticType = DiagnosticMessage.Type.Error,
-                MessageData = $"Weaver {Name} failed on {_assemblyDefinition?.Name} because of Exception: {e}",
-            };
-            return new List<DiagnosticMessage> { message };
+            return SymbolWriting.Write(_assemblyDefinition, compiledAssembly.PdbPath, writeSymbols: compiledAssembly.InMemoryAssembly.PdbData != null);
         }
 
         private static AssemblyDefinition ReadAssembly(CompiledAssembly compiledAssembly, string[] hintDirectories)
@@ -145,12 +109,18 @@ namespace Mirage.CodeGen
             var assemblyResolver = new PostProcessorAssemblyResolver(compiledAssembly, hintDirectories);
             var readerParameters = new ReaderParameters
             {
-                SymbolStream = new MemoryStream(compiledAssembly.InMemoryAssembly.PdbData),
-                SymbolReaderProvider = new PortablePdbReaderProvider(),
                 AssemblyResolver = assemblyResolver,
                 ReflectionImporterProvider = new PostProcessorReflectionImporterProvider(),
                 ReadingMode = ReadingMode.Immediate
             };
+
+            var pdbData = compiledAssembly.InMemoryAssembly.PdbData;
+            if (pdbData != null)
+            {
+                readerParameters.ReadSymbols = true;
+                readerParameters.SymbolStream = new MemoryStream(pdbData);
+                readerParameters.SymbolReaderProvider = new PortablePdbReaderProvider();
+            }
 
             var assemblyDefinition = AssemblyDefinition.ReadAssembly(new MemoryStream(compiledAssembly.InMemoryAssembly.PeData), readerParameters);
 

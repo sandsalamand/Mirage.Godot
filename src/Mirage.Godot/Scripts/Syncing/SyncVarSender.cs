@@ -23,6 +23,15 @@ namespace Mirage
                 logger.Log($"New Dirty Object [netId={dirty.NetId} name={dirty.Name}]");
         }
 
+        /// <summary>
+        /// Forgets <paramref name="identity"/>'s pending changes. Called when it unspawns: an unspawned object has nothing
+        /// to send, and its World and owner are about to be cleared.
+        /// </summary>
+        internal void RemoveDirtyObject(NetworkIdentity identity)
+        {
+            _dirtyObjects.Remove(identity);
+        }
+
         internal void Update()
         {
             if (_dirtyObjects.Count == 0)
@@ -33,39 +42,63 @@ namespace Mirage
 
             _dirtyObjectsTmp.Clear();
 
-            foreach (var identity in _dirtyObjects)
+            try
             {
-                if (identity == null)
-                    continue;
-
-                // on client
-                // - if the object is dirty, then it must have atleast one owner->server change,
-                //   so we check HasAuthority to make sure it should still sync (otherwise, clear dirty)
-
-                if (identity.observers.Count > 0 || identity.HasAuthority)
+                foreach (var identity in _dirtyObjects)
                 {
-                    if (logger.LogEnabled()) logger.Log($"Sending syncvars to {identity.observers.Count} observers [netId={identity.NetId} name={identity.Name}]");
+                    // Unspawned (NetworkReset) or freed since it became dirty, eg a SyncVar change and a destroy in the same
+                    // frame: nothing to send, and World may already be cleared. Dropped. IsInstanceValid only reads the
+                    // managed side, so it is safe on a freed object.
+                    if (identity is null || !Godot.GodotObject.IsInstanceValid(identity) || !identity.IsSpawned)
+                        continue;
 
-                    SendUpdateVarsMessage(identity);
-
-                    // todo, why didn't it sync? is it from interval? can we return still dirty from SendUpdateVarsMessage, instead of having to recheck everything?
-                    if (identity.StillDirty())
-                        _dirtyObjectsTmp.Add(identity);
-                }
-                else
-                {
-                    if (logger.LogEnabled()) logger.Log($"No observers, Clearing dirty bits [netId={identity.NetId} name={identity.Name}]");
-
-                    // clear all component's dirty bits.
-                    // it would be spawned on new observers anyway.
-                    identity.ClearShouldSync();
+                    // One object must not stop the others, or the peer's flush that runs after this every frame
+                    // (NetworkServer.UpdateSent). An object that fails is dropped, so it is reported once, not every frame.
+                    try
+                    {
+                        if (UpdateIdentity(identity))
+                            _dirtyObjectsTmp.Add(identity);
+                    }
+                    catch (Exception e)
+                    {
+                        logger.LogException(e);
+                    }
                 }
             }
+            finally
+            {
+                _dirtyObjects.Clear();
 
-            _dirtyObjects.Clear();
+                foreach (var obj in _dirtyObjectsTmp)
+                    _dirtyObjects.Add(obj);
+            }
+        }
 
-            foreach (var obj in _dirtyObjectsTmp)
-                _dirtyObjects.Add(obj);
+        /// <returns>True if the object is still dirty (some changes wait for their sync interval).</returns>
+        private static bool UpdateIdentity(NetworkIdentity identity)
+        {
+            // on client
+            // - if the object is dirty, then it must have atleast one owner->server change,
+            //   so we check HasAuthority to make sure it should still sync (otherwise, clear dirty)
+
+            if (identity.observers.Count > 0 || identity.HasAuthority)
+            {
+                if (logger.LogEnabled()) logger.Log($"Sending syncvars to {identity.observers.Count} observers [netId={identity.NetId} name={identity.Name}]");
+
+                SendUpdateVarsMessage(identity);
+
+                // todo, why didn't it sync? is it from interval? can we return still dirty from SendUpdateVarsMessage, instead of having to recheck everything?
+                return identity.StillDirty();
+            }
+
+            if (logger.LogEnabled()) logger.Log($"No observers, Clearing dirty bits [netId={identity.NetId} name={identity.Name}]");
+
+            // Clear every node's dirty bits: a new observer gets the whole state in its spawn message anyway. The next sync
+            // time stays as it is, since nothing was sent. Moving it here as if the node had synced pushed a Fixed node's
+            // next sync time one interval further on every tick it changed, a minute ahead after 10 s unobserved.
+            foreach (var node in identity.NetworkBehaviours)
+                node.NetworkState?.SyncVars?.ClearDirtyBits();
+            return false;
         }
 
         internal static void SendUpdateVarsMessage(NetworkIdentity identity)
@@ -119,7 +152,7 @@ namespace Mirage
 
             if (identity.IsServer)
             {
-                player = identity.Owner;
+                player = identity.OwnerPlayer;
 
                 // if target player is host, dont send
                 if (player == identity.Server.LocalPlayer)

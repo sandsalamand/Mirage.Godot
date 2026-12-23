@@ -1,0 +1,18 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+  </PropertyGroup>
+  <!--
+    Mirage's Godot scripts compile into this project from the Mirage.Godot symlink (to ../Mirage.Godot/Scripts), the
+    libraries are referenced here, and the weaver runs after every compile. A game uses build/Mirage.Godot.targets
+    instead, which does the same with copies of the scripts.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\Mirage.Core\Mirage.Logging\Mirage.Logging.csproj" />
+    <ProjectReference Include="..\Mirage.Core\Mirage.SocketLayer\Mirage.SocketLayer.csproj" />
+  </ItemGroup>
+  <Import Project="..\Mirage.Core\Mirage.CodeGen\build\Mirage.Weaver.targets" />
+</Project>

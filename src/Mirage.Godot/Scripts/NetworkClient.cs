@@ -45,6 +45,8 @@ namespace Mirage
 
         /// <summary>
         /// Config for peer, if not set will use default settings
+        /// <para>With a socket that is reliable itself (<see cref="SocketFactory.ReliableTransport"/>), starting sets its
+        /// <see cref="Config.DisableReliableLayer"/>.</para>
         /// </summary>
         public Config PeerConfig { get; set; }
 
@@ -99,7 +101,8 @@ namespace Mirage
         public MessageHandler MessageHandler { get; private set; }
 
         /// <summary>
-        /// Set to true if you want to manually call <see cref="UpdateReceive"/> and <see cref="UpdateSent"/> and stop mirage from automatically calling them
+        /// Set to true if you want to manually call <see cref="UpdateTime"/>, <see cref="UpdateReceive"/> and <see cref="UpdateSent"/>
+        /// and stop mirage from automatically calling them (see <see cref="NetworkTickRunner"/>)
         /// </summary>
         public bool ManualUpdate = false;
 
@@ -118,23 +121,28 @@ namespace Mirage
             ThrowIfActive();
             ThrowIfSocketIsMissing();
 
+            // before anything changes: an address the socket can't use (eg a host name DNS can't find, a malformed URL)
+            // throws here and leaves the client as it was, not stuck Active with no Peer
+            var endPoint = SocketFactory.GetConnectEndPoint(address, port);
+            if (logger.LogEnabled()) logger.Log($"Client connecting to endpoint: {endPoint}");
+
             _connectState = ConnectState.Connecting;
 
             World = new NetworkWorld();
             SyncVarSender = new SyncVarSender();
 
-            var endPoint = SocketFactory.GetConnectEndPoint(address, port);
-            if (logger.LogEnabled()) logger.Log($"Client connecting to endpoint: {endPoint}");
-
             var socket = SocketFactory.CreateClientSocket();
             var maxPacketSize = SocketFactory.MaxPacketSize;
-            MessageHandler = new MessageHandler(World, DisconnectOnException, RethrowException);
+            MessageHandler = new MessageHandler(World, DisconnectOnException, RethrowException, disconnectUnauthenticated: false);
             var dataHandler = new DataHandler(MessageHandler);
 
             _syncVarReceiver = new SyncVarReceiver(World, MessageHandler);
 
             Metrics = EnablePeerMetrics ? new Metrics(MetricsSize) : null;
             var config = PeerConfig ?? new Config();
+            // a socket that is reliable and ordered itself needs no reliable layer on top (both ends use the same socket)
+            if (SocketFactory.ReliableTransport)
+                config.DisableReliableLayer = true;
             NetworkWriterPool.Configure(maxPacketSize);
 
             _peer = new Peer(socket, maxPacketSize, dataHandler, config, LogFactory.GetLogger<Peer>(), Metrics);
@@ -215,7 +223,7 @@ namespace Mirage
             World = server.World;
 
             // create local connection objects and connect them
-            MessageHandler = new MessageHandler(World, DisconnectOnException, RethrowException);
+            MessageHandler = new MessageHandler(World, DisconnectOnException, RethrowException, disconnectUnauthenticated: false);
             var dataHandler = new DataHandler(MessageHandler);
             (var clientConn, var serverConn) = PipePeerConnection.Create(dataHandler, serverDataHandler, OnHostDisconnected, null);
 
@@ -274,9 +282,19 @@ namespace Mirage
         }
 
 
-        public override void _ExitTree()
+        public override void _EnterTree()
         {
-            if (Active)
+            // Keep networking running while the SceneTree is paused, otherwise the connection times out.
+            // Only replaces the default (Inherit), so a ProcessMode set explicitly in the scene still wins.
+            if (ProcessMode == ProcessModeEnum.Inherit)
+                ProcessMode = ProcessModeEnum.Always;
+        }
+
+        public override void _Notification(int what)
+        {
+            // disconnect when the client's node is freed.
+            // Not _ExitTree: Godot also calls that on Reparent and RemoveChild.
+            if (what == NotificationPredelete && Active)
                 Disconnect();
         }
 
@@ -343,26 +361,53 @@ namespace Mirage
             if (!Active)
                 return;
 
-            World.Time.UpdateFrameTime();
-            // local connection?
-            if (!IsLocalClient && Active && _connectState == ConnectState.Connected)
-            {
-                // only update things while connected
-                World.Time.UpdateClient(this);
-            }
-
+            // whoever drives the loop also owns the frame time (and the ping), see NetworkServer._Process
             if (ManualUpdate)
                 return;
 
+            UpdateTime();
             UpdateReceive();
             UpdateSent();
         }
 
-        public void UpdateReceive() => _peer?.UpdateReceive();
+        /// <summary>
+        /// Sets the time SyncSettings intervals are measured against (<see cref="NetworkTime.LocalFrameTime"/>), and sends a
+        /// ping when one is due. With <see cref="ManualUpdate"/>, call it before <see cref="UpdateSent"/>.
+        /// <para>Does nothing for the host's local client: it shares the server's World, whose time the server sets.</para>
+        /// </summary>
+        /// <param name="frameTime">null for the wall clock (<see cref="NetworkTime.LocalTime"/>)</param>
+        public void UpdateTime(double? frameTime = null)
+        {
+            if (!Active || IsLocalClient)
+                return;
+
+            if (frameTime.HasValue)
+                World.Time.UpdateFrameTime(frameTime.Value);
+            else
+                World.Time.UpdateFrameTime();
+
+            // only ping while connected
+            if (_connectState == ConnectState.Connected)
+                World.Time.UpdateClient(this);
+        }
+
+        public void UpdateReceive()
+        {
+            _peer?.UpdateReceive();
+            // after receiving, so a reply that arrived this frame still counts
+            ObjectManager?.UpdateReplyTimeouts();
+        }
         public void UpdateSent()
         {
-            SyncVarSender?.Update();
-            _peer?.UpdateSent();
+            // the peer flushes reliable batches, resends and acks: it must run every frame, even if syncing throws
+            try
+            {
+                SyncVarSender?.Update();
+            }
+            finally
+            {
+                _peer?.UpdateSent();
+            }
         }
 
         internal void RegisterMessageHandlers()

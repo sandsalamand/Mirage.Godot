@@ -22,11 +22,16 @@ namespace Mirage
 
         /// <summary>
         /// Raised when object is spawned
+        /// <para>
+        /// Each handler runs on its own: one that throws is logged, and the other handlers and the spawn still run. A
+        /// handler that outlives its object (a freed node still subscribed) must not stop every later spawn.
+        /// </para>
         /// </summary>
         public event Action<NetworkIdentity> onSpawn;
 
         /// <summary>
         /// Raised when object is unspawned or destroyed
+        /// <para>Each handler runs on its own, as for <see cref="onSpawn"/>.</para>
         /// </summary>
         public event Action<NetworkIdentity> onUnspawn;
 
@@ -35,6 +40,7 @@ namespace Mirage
         /// <para>
         /// Can be used when you need to check for authority on all objects, rather than adding an event to each object.
         /// </para>
+        /// <para>Each handler runs on its own, as for <see cref="onSpawn"/>.</para>
         /// </summary>
         public event AuthorityChanged OnAuthorityChanged;
 
@@ -81,12 +87,12 @@ namespace Mirage
             // dont use add, netId might already exist but have been destroyed
             // this can happen client side. we check for this case in TryGetValue above
             _spawnedObjects[netId] = identity;
-            onSpawn?.Invoke(identity);
+            InvokeEach(onSpawn, identity, nameof(onSpawn));
 
             // owner might be set before World is
             // so we need to invoke authChange now if the object has an owner
-            if (identity.Owner != null)
-                InvokeOnAuthorityChanged(identity, true, identity.Owner);
+            if (identity.OwnerPlayer != null)
+                InvokeOnAuthorityChanged(identity, true, identity.OwnerPlayer);
         }
 
         internal void RemoveIdentity(NetworkIdentity identity)
@@ -110,12 +116,13 @@ namespace Mirage
             // only invoke event if values was successfully removed
             if (removed)
             {
-                if (logger.LogEnabled()) logger.Log($"Removing [netId={netId}, name={identity?.Name}] from World");
-                onUnspawn?.Invoke(identity);
+                // ToString, not Name: the identity may be freed already
+                if (logger.LogEnabled()) logger.Log($"Removing [netId={netId}, {identity}] from World");
+                InvokeEach(onUnspawn, identity, nameof(onUnspawn));
             }
             else
             {
-                if (logger.LogEnabled()) logger.Log($"Did not remove [netId={netId}, name={identity?.Name}] from World. Maybe it was previously removed?");
+                if (logger.LogEnabled()) logger.Log($"Did not remove [netId={netId}, {identity}] from World. Maybe it was previously removed?");
             }
         }
 
@@ -141,7 +148,50 @@ namespace Mirage
 
         internal void InvokeOnAuthorityChanged(NetworkIdentity identity, bool hasAuthority, NetworkPlayer owner)
         {
-            OnAuthorityChanged?.Invoke(identity, hasAuthority, owner);
+            var handlers = OnAuthorityChanged;
+            if (handlers == null)
+                return;
+
+            foreach (AuthorityChanged handler in handlers.GetInvocationList())
+            {
+                try
+                {
+                    handler.Invoke(identity, hasAuthority, owner);
+                }
+                catch (Exception e)
+                {
+                    LogHandlerException(logger, nameof(OnAuthorityChanged), identity, e);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Invokes each handler of <paramref name="handlers"/> on its own. These events are raised in the middle of
+        /// spawning and unspawning (before the spawn message is sent, inside a client's message handler): a handler that
+        /// throws must not skip the others or abort that.
+        /// </summary>
+        internal static void InvokeEach(Action<NetworkIdentity> handlers, NetworkIdentity identity, string eventName, ILogger log = null)
+        {
+            if (handlers == null)
+                return;
+
+            foreach (Action<NetworkIdentity> handler in handlers.GetInvocationList())
+            {
+                try
+                {
+                    handler.Invoke(identity);
+                }
+                catch (Exception e)
+                {
+                    LogHandlerException(log ?? logger, eventName, identity, e);
+                }
+            }
+        }
+
+        internal static void LogHandlerException(ILogger log, string eventName, NetworkIdentity identity, Exception e)
+        {
+            // ToString, not Name: the identity may be freed already
+            log.LogError($"{e.GetType()} in an {eventName} handler for {identity} (see stack below). The other handlers still run.\n{e}");
         }
 
         public NetworkWorld()

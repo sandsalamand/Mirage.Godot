@@ -13,13 +13,18 @@ namespace Example1
         private Quaternion _previousRot;
         private Vector3 _targetPos;
         private Quaternion _targetRot;
+        /// <summary>
+        /// True once an update has arrived. Until then the object stays where its spawn message put it: applying the
+        /// default target would snap it to the origin until its owner first moves.
+        /// </summary>
+        private bool _hasTarget;
 
         public override void _Process(double delta)
         {
             if (!Identity.IsSpawned)
                 return;
 
-            if ((this.IsServer() && Identity.Owner == null) || this.HasAuthority())
+            if ((this.IsServer() && Identity.OwnerPlayer == null) || this.HasAuthority())
             {
                 if (logger.LogEnabled()) logger.Log($"CheckChanged: {Identity.NetId}");
                 CheckChanged();
@@ -59,6 +64,7 @@ namespace Example1
             if (logger.LogEnabled()) logger.Log($"RPC ToServer: {Identity.NetId}, {pos} {rot}");
             _targetPos = pos;
             _targetRot = rot;
+            _hasTarget = true;
             SendUpdate(pos, rot);
         }
         [ClientRpc]
@@ -67,14 +73,17 @@ namespace Example1
             if (logger.LogEnabled()) logger.Log($"RPC ToClient: {Identity.NetId}, {pos} {rot}");
             _targetPos = pos;
             _targetRot = rot;
+            _hasTarget = true;
         }
 
         private void MoveTowards()
         {
+            if (!_hasTarget)
+                return;
+
             if (logger.LogEnabled()) logger.Log($"MoveTowards: {Identity.NetId}, from[{_target.Position},{_target.Quaternion}] to[{_targetPos},{_targetRot}]");
             _target.Position = _targetPos;
-            if (_targetRot != default) // dont set if rotation is all zeros
-                _target.Quaternion = _targetRot;
+            _target.Quaternion = _targetRot;
         }
     }
 }
