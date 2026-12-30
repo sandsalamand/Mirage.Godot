@@ -266,6 +266,9 @@ namespace Mirage
         /// </summary>
         public void PrepareToSpawnSceneObjects()
         {
+            // Those of a scene that is gone: nothing would let go of them until the client disconnects
+            _activeStateChanged.RemoveWhere(identity => !IsInstanceValid(identity));
+
             // add all unspawned NetworkIdentities to spawnable objects
             spawnableObjects.Clear();
             var sceneObjects = this.GetAllNetworkIdentities().Where(ConsiderForSpawning);
