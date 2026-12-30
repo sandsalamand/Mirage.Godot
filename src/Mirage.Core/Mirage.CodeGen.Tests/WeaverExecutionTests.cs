@@ -111,6 +111,33 @@ namespace Mirage.CodeGen.Tests
         }
 
         /// <summary>
+        /// The compiler ends the name of the data of such a span with the alignment that it needs, after the 64 digits of its hash.
+        /// Mono.Cecil 0.11.4 wrote all data back to back.
+        /// </summary>
+        [Fact]
+        public void SpansOfConstants_StayAligned()
+        {
+            var result = WeaverHarness.CompileAndWeave("SpanConstants");
+            result.AssertSuccess();
+
+            var needed = result.Woven.MainModule.GetType("<PrivateImplementationDetails>").Fields
+                .Where(f => f.RVA != 0 && f.Name.Length == 65)
+                .Select(f => (f.Name, f.RVA, alignment: f.Name[64] - '0'))
+                .ToArray();
+            Assert.True(needed.Length >= 5, $"the fixture has spans that need an alignment (found {needed.Length})");
+            Assert.All(needed, f => Assert.True(f.RVA % f.alignment == 0, $"{f.Name} is at {f.RVA:x}, and needs an alignment of {f.alignment}"));
+
+            using var rt = result.LoadForExecution();
+            var behaviour = rt.New(NS + "SpanConstantsBehaviour");
+            Assert.Equal(22, rt.Call(behaviour, "Bytes"));
+            Assert.Equal((short)30, rt.Call(behaviour, "Shorts"));
+            Assert.Equal(500, rt.Call(behaviour, "Ints"));
+            Assert.Equal(3.5f, rt.Call(behaviour, "Floats"));
+            Assert.Equal(1L << 42, rt.Call(behaviour, "Longs"));
+            Assert.Equal(0.75, rt.Call(behaviour, "Doubles"));
+        }
+
+        /// <summary>
         /// SerializeSyncVars for a type with no base SerializeSyncVars (eg a root node implementing INetworkNode
         /// instead of deriving from NetworkBehaviour) used to emit `stloc` with an empty stack.
         /// </summary>

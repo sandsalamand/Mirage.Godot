@@ -111,6 +111,8 @@ namespace Mirage.CodeGen
 
             public ISymbolReaderProvider GetReaderProvider() => _inner.GetReaderProvider();
             public void Write(MethodDebugInformation info) => _inner.Write(info);
+            public void Write(ICustomDebugInformationProvider provider) => _inner.Write(provider);
+            public void Write() => _inner.Write();
             public void Dispose() => _inner.Dispose();
 
             public ImageDebugHeader GetDebugHeader()
